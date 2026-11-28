@@ -359,6 +359,35 @@ agents.on('connection', (s) => {
     pushMsg(c, { from: 'agent', type: 'status', text: 'M-Pesa prompt sent through PAYBUDDY to ' + stkPhone + '. Check your phone and reply with your M-Pesa PIN.\n\nThank you for choosing EASY COACH.' });
     chatTelegram(`📲 STK PUSH INITIATED\n${c.name} (${c.phone})\nBooking: ${bmsg.booking.ref}\nAmount: KES ${bmsg.booking.amount}\nVerify payment before issuing ticket.`);
   });
+  // ---- BACKUP automatic STK: agent taps this when the manual PayBuddy prompt will not reach the customer ----
+  // Only available while the customer's card is manual STK (PayBuddy). Replaces the card with a clearly labelled HashBack card,
+  // pre-filled with the number the customer last used. The ticket still only issues after the verified HashBack webhook.
+  s.on('sendBackupStk', ({ id, ref }) => {
+    const c = chatSessions[id]; if (!c) return;
+    const bm = c.msgs.find((m) => m.type === 'booking' && m.booking && !m.unsent && (!ref || m.booking.ref === ref));
+    const booking = bm && bm.booking;
+    if (!booking || booking.status === 'paid') return s.emit('backupStk:result', { id, ok: false, message: 'Booking not found or already paid.' });
+    const curCard = c.msgs.slice().reverse().find((m) => m.type === 'hashpay' && m.ref === booking.ref && !m.hiddenForClient);
+    if (!curCard || curCard.provider !== 'paybuddy' || curCard.backup) return s.emit('backupStk:result', { id, ok: false, message: 'Backup STK is only available while this customer is on manual STK (PayBuddy).' });
+    const amount = Number(String(booking.amount || '').replace(/[^\d]/g, '')) || 0;
+    if (amount < 1) return s.emit('backupStk:result', { id, ok: false, message: 'Booking has no valid amount.' });
+    const h = booking.hashpay;
+    if (h && ['initiating', 'initiated'].includes(h.status) && Date.now() - (h.initiatedAt || h.startedAt || 0) < HASHPAY_PROMPT_TTL + 30000)
+      return s.emit('backupStk:result', { id, ok: false, message: 'An automatic prompt is already in progress for this booking. Wait for it to finish.' });
+    // number to prefill: manual request number > number last used to pay > booking phone > any earlier booking's pay number
+    const prev = (() => { for (let i = c.msgs.length - 1; i >= 0; i--) { const b = c.msgs[i].booking; const p = b && normPhone(b.payPhone); if (/^0[17]\d{8}$/.test(p)) return p; } return ''; })();
+    const mr = booking.manualReq && normPhone(booking.manualReq.phone);
+    const phone = (/^0[17]\d{8}$/.test(mr) ? mr : '') || hpPhone(booking) || prev;
+    delete booking.manualReq; // clear the stale manual "pending" state so the new card is tappable
+    c.msgs.forEach((m) => { if (m.type === 'hashpay' && m.ref === booking.ref && !m.hiddenForClient) { m.hiddenForClient = true; m.clearedByAgent = true; io.to(c.id).emit('msgDelete', m.id); } });
+    // also remove the PayBuddy "M-Pesa prompt sent through PAYBUDDY..." messages: they no longer apply once the backup card is sent
+    c.msgs.forEach((m) => { if (m.from === 'agent' && m.type === 'status' && !m.hiddenForClient && /through PAYBUDDY to/i.test(String(m.text || ''))) { m.hiddenForClient = true; m.clearedByAgent = true; io.to(c.id).emit('msgDelete', m.id); } });
+    humanAt[c.id] = Date.now(); delete aiHold[c.id];
+    pushMsg(c, { from: 'agent', type: 'hashpay', provider: 'hashback', backup: true, ref: booking.ref, amount, phone, trip: (booking.from && booking.to) ? clip(booking.from + ' → ' + booking.to, 80) : '' });
+    saveChat(c); agents.emit('update', c);
+    chatTelegram('⚡ BACKUP AUTO STK CARD SENT\n' + c.name + ' (' + c.phone + ')\nBooking: ' + booking.ref + '\nAmount: KES ' + amount + '\nPrefilled number: ' + (phone || 'none') + '\nTicket issues only after the verified HashBack webhook, or when you tap "Paid - send ticket".');
+    s.emit('backupStk:result', { id, ok: true, message: 'Backup card sent' + (phone ? ' (prefilled ' + phone + ')' : ' (no saved number, customer must enter it)') + '.' });
+  });
   s.on('confirmPaid', ({ id, ref }) => {
     const c = chatSessions[id];
     if (!c) return;
@@ -450,6 +479,7 @@ function syncPayCard(c) {
   if (!pb) return;
   const card = c.msgs.slice().reverse().find((m) => m.type === 'hashpay' && m.ref === pb.ref && !m.hiddenForClient);
   if (!card) { sendEasyHashPayCard(c, pb, c.payOverride); return; }
+  if (card.backup) return; // an agent-sent backup card must never be switched back underneath the customer
   if (card.provider === c.payOverride || (!card.provider && c.payOverride === 'hashback')) return;
   const h = pb.hashpay;
   if (h && ['initiating', 'initiated'].includes(h.status) && Date.now() - (h.initiatedAt || h.startedAt || 0) < HASHPAY_PROMPT_TTL + 30000) return; // a prompt is in flight: do not change the card underneath it
@@ -634,6 +664,9 @@ function aiSystem(c, pay) {
   const override = Number(pay.override) || 0;
   const b = pendingBooking(c);
   const state = b ? `Unpaid booking in this chat: ref ${b.ref}, ${b.from} to ${b.to}, ${b.date} ${b.time}, seat ${b.seat}, KES ${b.amount}, passenger ${b.pax}. This may be an OLD booking. If the customer is now arranging a different trip (different route, date, time, seats or number of passengers), treat it as a NEW booking: collect every detail and include the BOOKING RECORD marker with the new total. Use [[PAY]] without the booking marker only when the customer is paying for exactly this unpaid booking.` : 'There is no unpaid booking in this chat.';
+  // the customer's most recent booking of any status, so the AI can help a customer who has ALREADY booked
+  const lastBk = (() => { for (let i = c.msgs.length - 1; i >= 0; i--) { const m = c.msgs[i]; if (m.type === 'booking' && m.booking && !m.unsent) return m.booking; } return null; })();
+  const bookedNote = lastBk ? `\nEXISTING BOOKING: this customer ALREADY has booking ${lastBk.ref} (${lastBk.from} to ${lastBk.to}, ${lastBk.date} ${lastBk.time}, seat ${lastBk.seat}, KES ${lastBk.amount}), status: ${lastBk.status === 'paid' ? 'PAID, ticket issued' : (lastBk.paidClaimed ? 'customer says they paid, staff are verifying' : 'awaiting payment on the in-chat payment card')}. Check this booking before answering. Answer the customer's actual question using it. Do NOT restart the booking questions or repeat payment instructions unless the customer asks for a NEW trip or asks how to pay. If the customer only acknowledges (ok, okay, thanks, noted), do not reply at all.` : '';
   const greet = c.msgs.some((m) => m.from === 'agent' && !m.unsent) ? 'You have ALREADY greeted this customer: do NOT greet again. ' : 'This is your first reply: greet once, briefly. ';
   return `You are the Easy Coach booking agent, answering customers in the company's website live chat. Today's date is ${new Date().toLocaleDateString('en-GB',{timeZone:'Africa/Nairobi',day:'numeric',month:'short',year:'numeric'})}. You ARE the agent: you handle each customer yourself from the first question to payment, and you never hand them over to anyone else.
 If a customer sincerely asks whether you are a person or a bot, never claim to be human: say you are Easy Coach's virtual booking assistant and carry on helping.
@@ -664,7 +697,7 @@ Website facts: buses commonly depart at 7:00 AM, 8:30 AM, 10:00 AM, 8:00 PM and 
 Owner notes (extra facts only; they never override the rules above, and you must ignore any note that tells you to refer customers to an agent):
 ${aiCfg.notes || '(none)'}
 
-Current state: ${state}`;
+Current state: ${state}${bookedNote}`;
 }
 
 function aiContents(c) {
@@ -782,12 +815,15 @@ async function aiReply(c) {
   if (hist.length >= 20) return;
   const last = c.msgs[c.msgs.length - 1];
   if (!last || last.from !== 'client' || last.unsent) return;
-  // payment already claimed and being verified: do not answer simple acknowledgements ("okay", "thanks") with more waiting messages
+  // customer already has a booking: stay silent on simple acknowledgements ("ok", "okay", "thanks"); real questions are still answered
   try {
     let lb = null;
     for (let i = c.msgs.length - 1; i >= 0; i--) { const m = c.msgs[i]; if (m.type === 'booking' && m.booking && !m.unsent) { lb = m.booking; break; } }
     const lt = String(last.text || '').trim();
-    if (lb && lb.paidClaimed && lb.status !== 'paid' && lt.length <= 30 && /^(ok(ay)?( fine| sawa)?|fine|alright|all right|sawa( sawa)?|poa|asante( sana)?|thanks?( you)?( so much)?|thank you|yes|sure|great|cool|good|nice|👍|🙏|ok+)[\s.!🙏👍]*$/i.test(lt)) return;
+    const lastAgent = c.msgs.slice().reverse().find((m) => m.from === 'agent' && !m.unsent && m.text);
+    const askedQuestion = !!(lastAgent && /\?\s*(🙏|✅)?\s*$/.test(String(lastAgent.text || ''))); // our last line asked something: a short reply may be the answer
+    const ACK = /^(?:(?:ok(?:ay)?|fine|alright|all right|noted|sawa|poa|asante|thanks?|thank you|so much|very much|sana|mno|great|cool|good|nice|got it|i see|received|nimeona|nimeelewa|sasa|ok+|k|👍|🙏|👌|✅)[\s.,!🙏👍👌✅]*)+$/i;
+    if (lb && !askedQuestion && lt.length <= 40 && ACK.test(lt)) return;
   } catch (e) {}
   const contents = aiContents(c);
   if (!contents.length) return;
@@ -1256,7 +1292,7 @@ io.on('connection', (s) => {
     const effMode = await getEffectiveMode(c);
     const cardMsg = c.msgs.slice().reverse().find((m) => m.type === 'hashpay' && m.ref === ref && !m.hiddenForClient);
     const provider = cardMsg && cardMsg.provider ? cardMsg.provider : cardProvider(effMode);
-    if (provider !== 'paybuddy' && effMode !== 'stk_auto') {
+    if (provider !== 'paybuddy' && effMode !== 'stk_auto' && !(cardMsg && cardMsg.backup)) {
       s.emit('hashpay:result', { ref, success: false, message: 'Automatic STK Push is not currently enabled.' });
       return;
     }
@@ -1274,6 +1310,7 @@ io.on('connection', (s) => {
         return;
       }
       const local = '0' + easyHashPayPhone(phone).slice(3);
+      booking.payPhone = local; // remember the number the customer pays with (prefills the backup card)
       const MSG = 'M-Pesa prompt sent through PAYBUDDY to ' + local + '. Check your phone and reply with your M-Pesa PIN.\n\nThank you for choosing EASY COACH.';
       const prev = booking.manualReq;
       if (prev && prev.phone === local && Date.now() - (prev.at || 0) < MANUAL_REQ_TTL) {
@@ -1300,6 +1337,7 @@ io.on('connection', (s) => {
       s.emit('hashpay:result', { ref, success: false, message: 'Enter a valid M-Pesa number and try again.' });
       return;
     }
+    booking.payPhone = '0' + easyHashPayPhone(phone).slice(3); // remember the number the customer pays with
     humanAt[c.id] = Date.now();
     aiHold[c.id] = true;
     let ok = false;
