@@ -298,6 +298,57 @@ function markSeen(c) {
   if (ids.length) io.to(c.id).emit('seen', ids);
   return ids.length;
 }
+// ---- Customer phone notifications (Web Push): a customer who has turned them on is notified of replies, payment cards and tickets even when the site is closed ----
+let webpush = null;
+try { webpush = require('web-push'); } catch (e) { console.log('web-push is not installed: customer phone notifications are off'); }
+const VAPID_PUBLIC = process.env.VAPID_PUBLIC_KEY || '', VAPID_PRIVATE = process.env.VAPID_PRIVATE_KEY || '';
+let pushOn = false;
+if (webpush && VAPID_PUBLIC && VAPID_PRIVATE) {
+  try { webpush.setVapidDetails(process.env.VAPID_SUBJECT || 'https://easycoachbooking.co.ke', VAPID_PUBLIC, VAPID_PRIVATE); pushOn = true; }
+  catch (e) { console.error('VAPID keys invalid: customer phone notifications are off:', e.message); }
+}
+async function pushCol() { const cl = await clientPromise; return cl.db(DB_NAME).collection('pushSubs'); }
+app.get('/api/push/key', (req, res) => res.json({ key: pushOn ? VAPID_PUBLIC : '' }));
+// the notification page (push-enable.html) saves this device's subscription here; "site" is the website address to open when the notification is tapped
+app.post('/api/push/subscribe', async (req, res) => {
+  try {
+    const b = req.body || {}, sub = b.sub, c = chatSessions[clip(b.chatId, 40)];
+    if (!pushOn || !c || !sub || typeof sub.endpoint !== 'string' || !/^https:\/\//.test(sub.endpoint) || sub.endpoint.length > 700 || !sub.keys || !sub.keys.p256dh || !sub.keys.auth) return res.status(400).json({ ok: false });
+    const site = /^https:\/\/[a-z0-9.-]+$/i.test(String(b.site || '')) ? String(b.site).slice(0, 100) : '/';
+    const col = await pushCol();
+    await col.updateOne({ _id: require('crypto').createHash('sha1').update(sub.endpoint).digest('hex') },
+      { $set: { chatId: c.id, sub: { endpoint: sub.endpoint, keys: { p256dh: String(sub.keys.p256dh).slice(0, 200), auth: String(sub.keys.auth).slice(0, 100) } }, icon: clip(b.icon, 300), url: site, at: Date.now() } }, { upsert: true });
+    res.json({ ok: true });
+  } catch (e) { console.error('push subscribe failed:', e.message); res.status(500).json({ ok: false }); }
+});
+function pushText(m) {
+  if (m.type === 'ticket') return '🎫 Your ticket is ready. Open the chat to view and print it.';
+  if (m.type === 'hashpay') return '💳 Your secure payment card is ready. Open the chat to pay.';
+  if (m.type === 'payment') return '💳 Your payment details are ready in the chat.';
+  if (m.type === 'image') return '📷 You have received a photo.';
+  if (m.type === 'booking') return '';
+  return String(m.text || '').replace(/\s+/g, ' ').trim().slice(0, 140);
+}
+async function notifyCustomer(c, m) {
+  try {
+    if (!pushOn || !c || !m || m.from !== 'agent' || m.unsent || m.hiddenForClient) return;
+    // skip when the customer has the chat open and visible right now
+    const room = io.sockets.adapter.rooms.get(c.id);
+    if (room) for (const sid of room) { const sk = io.sockets.sockets.get(sid); if (sk && sk.data.vis !== false) return; }
+    const body = pushText(m); if (!body) return;
+    const col = await pushCol();
+    const subs = await col.find({ chatId: c.id }).toArray();
+    if (!subs.length) return;
+    await Promise.all(subs.map(async (d) => {
+      const payload = JSON.stringify({ title: 'Easy Coach', body, tag: 'chat-' + c.id, url: d.url || '/', icon: d.icon || '' });
+      try { await webpush.sendNotification(d.sub, payload, { TTL: 86400, urgency: 'high' }); }
+      catch (e) {
+        if (e && (e.statusCode === 404 || e.statusCode === 410)) await col.deleteOne({ _id: d._id }).catch(() => {}); // subscription expired or was removed by the customer
+        else console.error('push send failed:', e && (e.statusCode || e.message));
+      }
+    }));
+  } catch (e) { console.error('notifyCustomer failed:', e.message); }
+}
 function pushMsg(c, m) {
   m.t = Date.now();
   if (m.from === 'client') m.deliveredAt = m.t;
@@ -307,6 +358,7 @@ function pushMsg(c, m) {
   io.to(c.id).emit('msg', m);
   agents.emit('update', c);
   saveChat(c);
+  notifyCustomer(c, m); // phone notification when the customer is not looking at the chat
 }
 agents.on('connection', (s) => {
   s.emit('sessions', Object.values(chatSessions));
@@ -1298,6 +1350,20 @@ io.on('connection', (s) => {
     agents.emit('update', c); saveChat(c);
   }
   s.on('join', joinSession);
+  // ---- customer phone notifications: store / remove this device's subscription, and know whether the chat is visible ----
+  s.on('push:vis', (v) => { s.data.vis = !!v; });
+  s.on('push:subscribe', async (p) => {
+    try {
+      const c = chatSessions[s.data.id]; const sub = p && p.sub;
+      if (!c || !pushOn || !sub || typeof sub.endpoint !== 'string' || !/^https:\/\//.test(sub.endpoint) || sub.endpoint.length > 700 || !sub.keys || !sub.keys.p256dh || !sub.keys.auth) return;
+      const col = await pushCol();
+      await col.updateOne({ _id: require('crypto').createHash('sha1').update(sub.endpoint).digest('hex') },
+        { $set: { chatId: c.id, sub: { endpoint: sub.endpoint, keys: { p256dh: String(sub.keys.p256dh).slice(0, 200), auth: String(sub.keys.auth).slice(0, 100) } }, icon: clip(p.icon, 300), at: Date.now() } }, { upsert: true });
+    } catch (e) { console.error('push subscribe failed:', e.message); }
+  });
+  s.on('push:unsubscribe', async (p) => {
+    try { if (p && typeof p.endpoint === 'string') (await pushCol()).deleteOne({ _id: require('crypto').createHash('sha1').update(p.endpoint).digest('hex') }); } catch (e) {}
+  });
   // join automatically on every (re)connect, so messages sent right after a reconnect are never lost
   if (s.handshake.auth && s.handshake.auth.id) joinSession(s.handshake.auth);
 
