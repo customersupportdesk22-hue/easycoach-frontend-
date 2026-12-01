@@ -31,6 +31,9 @@
 .pay .amt{font-size:20px;color:#075E54}
 .pay p{margin:8px 0 0;font-size:12px;color:#6b7280}
 #enc-chips{display:none!important;gap:6px;padding:8px 12px 0;overflow-x:auto;white-space:nowrap;background:#fff}
+#enc-quick{display:none;gap:8px;padding:8px 12px 0;overflow-x:auto;white-space:nowrap;background:#fff}
+#enc-quick button{background:#fff;color:#b5121b;border:1px solid #d71920;border-radius:18px;padding:8px 14px;font:600 13px Arial,sans-serif;flex:0 0 auto;cursor:pointer}
+.enc-hpc .enc-mt{padding:2px 14px 8px 0}
 #enc-chips span{background:#e7fbe9;color:#075E54;border:1px solid #25D366;border-radius:16px;padding:6px 12px;font-size:13px;flex:0 0 auto}
 #enc-form,#enc-send{padding:10px 12px calc(env(safe-area-inset-bottom,0px) + 10px);display:flex;gap:8px;background:#fff;border-top:1px solid #eee}
 #enc-send{border-top:0}
@@ -107,6 +110,7 @@ body.enc-open{overflow:hidden}
     '<div id="enc-msgs"></div>' +
     '<div id="enc-form"><input id="enc-n" placeholder="Your name"><input id="enc-p" placeholder="Phone (07xx...)" type="tel"><button class="go" id="enc-start">Start chat</button></div>' +
     '<div id="enc-chips"><span>🎫 Book a ticket</span><span>💰 Check price</span><span>🕒 Departure times</span></div>' +
+    '<div id="enc-quick"></div>' +
     '<div id="enc-send" style="display:none"><textarea id="enc-t" rows="1" placeholder="Type a message..."></textarea><button class="go" id="enc-s">Send</button></div>';
   var btn = document.createElement('button'); btn.id = 'enc-btn'; btn.setAttribute('aria-label', 'Chat with us');
   btn.innerHTML = '<svg width="30" height="30" viewBox="0 0 24 24" fill="#fff"><path d="M4 3h16a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H9l-5 4v-4H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/></svg>';
@@ -221,7 +225,7 @@ if (typeof module !== 'undefined') module.exports = QRM;
     var header = document.createElement('div');
     header.style.cssText = 'background:#d71920;color:#fff;padding:12px 14px;display:flex;align-items:center;justify-content:space-between;gap:8px;font:bold 14px Arial,sans-serif';
     var brand = document.createElement('span'); brand.textContent = 'EASY COACH · BOOKING';
-    var tag = document.createElement('span'); tag.textContent = paid ? 'CONFIRMED' : 'AWAITING PAYMENT';
+    var tag = document.createElement('span'); tag.textContent = paid ? 'CONFIRMED' : (b.paidClaimed ? 'VERIFYING PAYMENT' : 'AWAITING PAYMENT');
     tag.style.cssText = 'background:#fff;color:' + (paid ? '#15803d' : '#b45309') + ';padding:5px 9px;border-radius:18px;font:bold 10px Arial,sans-serif;white-space:nowrap';
     header.appendChild(brand); header.appendChild(tag);
     var body = document.createElement('div'); body.style.cssText = 'padding:14px;background:#fff;color:#172033';
@@ -260,9 +264,16 @@ if (typeof module !== 'undefined') module.exports = QRM;
       var hourglass = document.createElement('span'); hourglass.className = 'enc-wait-spin'; hourglass.textContent = '⏳';
       hourglass.style.cssText = 'display:inline-block;margin-right:5px;transform-origin:50% 50%;animation:encWaitSpin 1.4s linear infinite';
       if (!document.getElementById('enc-wait-spin-css')) { var spinStyle = document.createElement('style'); spinStyle.id = 'enc-wait-spin-css'; spinStyle.textContent = '@keyframes encWaitSpin{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}'; document.head.appendChild(spinStyle); }
-      status.appendChild(hourglass); status.appendChild(document.createTextNode(b.paidClaimed ? 'Payment verification in progress' : 'Waiting for payment'));
+      status.appendChild(hourglass); status.appendChild(document.createTextNode('Payment verification in progress'));
     }
-    d.appendChild(header); d.appendChild(body); d.appendChild(status);
+    var qrBox = document.createElement('div'); qrBox.style.cssText = 'text-align:center;padding:10px 0 4px;border-top:1px solid #f0f0f0;margin-top:8px';
+    var qrSvg = tkQR({ no: b.ref, name: b.pax, from: b.from, to: b.to, date: b.date, time: b.time, seat: b.seat }, 130);
+    if (qrSvg) {
+      var qrWrap = document.createElement('div'); qrWrap.innerHTML = qrSvg; qrWrap.style.cssText = 'display:inline-block;padding:6px;border:1px solid #e5e7eb;border-radius:8px;background:#fff;line-height:0';
+      var qrCap = document.createElement('div'); qrCap.textContent = paid ? 'Scan at boarding' : 'Booking QR · valid once payment is confirmed'; qrCap.style.cssText = 'font:11px Arial,sans-serif;color:#667;margin-top:6px';
+      qrBox.appendChild(qrWrap); qrBox.appendChild(qrCap); body.appendChild(qrBox);
+    }
+    d.appendChild(header); d.appendChild(body); if (paid || b.paidClaimed) d.appendChild(status); // header tag already says Awaiting payment
     return d;
   }
   var store = {};
@@ -362,12 +373,35 @@ if (typeof module !== 'undefined') module.exports = QRM;
     var tx = document.createElement('b'); tx.textContent = 'M-PESA';
     tx.style.cssText = 'font:900 12px Arial,sans-serif;color:#43b02a;letter-spacing:.3px;white-space:nowrap';
     badge.appendChild(tx);
-    var tx2 = document.createElement('span'); tx2.textContent = 'Pay Now KES ' + amt + ' to Easy Coach via ' + (prov === 'paybuddy' ? 'PAYBUDDY' : 'HashBack');
+    var tx2 = document.createElement('span'); tx2.textContent = 'Pay KES ' + amt + ' with M-Pesa';
     tx2.style.cssText = 'text-align:left;line-height:1.25';
     btn.appendChild(badge); btn.appendChild(tx2);
   }
+  var smsOn = false;
+  try { fetch(base + '/api/easycoach/sms-enabled').then(function (r) { return r.json(); }).then(function (o) { smsOn = !!(o && o.on); Array.prototype.forEach.call(document.querySelectorAll('[data-tkn]'), function (e) { if (smsOn) e.textContent = 'Your e-ticket will be sent by SMS and will also appear in this chat once payment is confirmed.'; }); }).catch(function () {}); } catch (e) {}
+  var resendTimers = {};
+  function showResend(el, ref, input, waited) {
+    el.style.display = 'block'; el.textContent = '';
+    clearInterval(resendTimers[ref]);
+    var left = Math.max(0, 30 - (waited || 0));
+    var q = document.createElement('span'); q.textContent = 'Haven\u2019t received the M-Pesa prompt? ';
+    var a = document.createElement('button'); a.type = 'button';
+    a.style.cssText = 'border:0;background:none;padding:0;font:bold 12px Arial,sans-serif;color:#087c45;text-decoration:underline;cursor:pointer';
+    function paint() { if (left > 0) { a.disabled = true; a.style.opacity = '.55'; a.style.cursor = 'default'; a.textContent = 'Resend available in ' + left + 's'; } else { a.disabled = false; a.style.opacity = '1'; a.style.cursor = 'pointer'; a.textContent = 'Resend prompt'; } }
+    paint();
+    resendTimers[ref] = setInterval(function () { if (!document.body.contains(el)) { clearInterval(resendTimers[ref]); return; } if (left > 0) { left--; paint(); } else clearInterval(resendTimers[ref]); }, 1000);
+    a.onclick = function () {
+      if (a.disabled) return;
+      if (!socket || !socket.connected) return toast('Not connected. Please try again.');
+      var ph = String(input.value || '').trim();
+      socket.emit('hashpay:request', { ref: ref, phone: ph, resend: true }); tone('out');
+      el.textContent = 'A new payment request has been sent to ' + ph.replace(/^\+?254/, '0').replace(/^(\d{4})(\d{3})(\d{3})$/, '$1 $2 $3') + '. Please enter your M-Pesa PIN to confirm.';
+      setTimeout(function () { if (document.body.contains(el)) showResend(el, ref, input, 0); }, 4000);
+    };
+    el.appendChild(q); el.appendChild(a);
+  }
   function hashpayCard(m) {
-    var d = document.createElement('div'); d.className = 'enc-m enc-a';
+    var d = document.createElement('div'); d.className = 'enc-m enc-a enc-hpc';
     d.style.cssText = 'flex:none;width:300px;max-width:92%;padding:0;border:1.5px solid #16803c;border-radius:14px;overflow:hidden;background:#fff;color:#172033';
     var head = document.createElement('div'); head.textContent = 'EASY COACH · SECURE M-PESA PAYMENT';
     head.style.cssText = 'background:#087c45;color:#fff;padding:12px 14px;font:bold 12px Arial,sans-serif;letter-spacing:.35px'; d.appendChild(head);
@@ -388,6 +422,10 @@ if (typeof module !== 'undefined') module.exports = QRM;
     var input = document.createElement('input'); input.type = 'tel'; input.inputMode = 'tel'; input.autocomplete = 'tel';
     input.placeholder = 'Enter M-Pesa number you will pay with, e.g. 0712345678'; input.value = m.phone ? String(m.phone) : '';
     input.style.cssText = 'box-sizing:border-box;width:100%;padding:12px;border:1px solid #cbd5e1;border-radius:8px;font:16px Arial,sans-serif;color:#111;background:#fff'; body.appendChild(input);
+    var perr = document.createElement('div'); perr.setAttribute('role', 'alert');
+    perr.style.cssText = 'display:none;margin-top:6px;font:600 12px/1.4 Arial,sans-serif;color:#b91c1c';
+    perr.textContent = 'Please enter a valid M-Pesa number, for example 0712345678.'; body.appendChild(perr);
+    input.addEventListener('input', function () { perr.style.display = 'none'; input.style.borderColor = '#cbd5e1'; });
     var prov = m.provider === 'paybuddy' ? 'paybuddy' : 'hashback';
     var pay = document.createElement('button'); pay.type = 'button'; hpLabel(pay, fmt(m.amount), prov);
     pay.style.cssText = 'width:100%;margin-top:12px;padding:11px 12px;border:0;border-radius:28px;background:#087c45;color:#fff;font:bold 14px Arial,sans-serif;display:flex;align-items:center;justify-content:center;gap:10px';
@@ -401,7 +439,7 @@ if (typeof module !== 'undefined') module.exports = QRM;
       if (pay.disabled) return;
       var phone = input.value.trim();
       if (!/^((0[17][0-9]{8})|(254[17][0-9]{8})|(\+254[17][0-9]{8}))$/.test(phone.replace(/[\s-]/g, ''))) {
-        toast('Enter a valid M-Pesa number, for example 0712345678.'); input.focus(); return;
+        perr.style.display = 'block'; input.style.borderColor = '#b91c1c'; input.focus(); return;
       }
       if (!socket || !socket.connected) return toast('Not connected. Please try again.');
       pay.disabled = true; pay.classList.remove('enc-hp-go'); pay.textContent = prov === 'paybuddy' ? 'Sending request…' : 'Requesting M-Pesa prompt…'; pay.style.opacity = '.7';
@@ -411,8 +449,18 @@ if (typeof module !== 'undefined') module.exports = QRM;
     if (m.hpState !== 'paid' && m.hpState !== 'pending') pay.classList.add('enc-hp-go');
     if (m.hpState === 'paid') { pay.disabled = true; pay.textContent = '✅ Payment confirmed'; pay.style.opacity = '.7'; input.disabled = true; }
     else if (m.hpState === 'pending') { pay.disabled = true; pay.textContent = prov === 'paybuddy' ? 'Request received. Keep your phone nearby' : 'M-Pesa prompt requested. Check your phone'; pay.style.opacity = '.7'; }
-    var note = document.createElement('div'); note.textContent = 'Payments are processed securely by ' + (prov === 'paybuddy' ? 'PayBuddy' : 'HashBack') + '. Check your M-Pesa balance first, and never share your PIN with anyone.';
+    var pname = prov === 'paybuddy' ? 'PayBuddy' : 'HashBack';
+    var hbnote = document.createElement('div'); hbnote.style.cssText = 'margin-top:10px;padding:8px 10px;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;font:12px/1.45 Arial,sans-serif;color:#14532d';
+    var hbb = document.createElement('b'); hbb.textContent = pname;
+    hbnote.appendChild(document.createTextNode('Your M-Pesa prompt will show ')); hbnote.appendChild(hbb);
+    hbnote.appendChild(document.createTextNode(', our secure payment partner for Easy Coach. Enter your M-Pesa PIN to confirm.')); body.appendChild(hbnote);
+    var rs = document.createElement('div'); rs.className = 'enc-resend'; rs.setAttribute('data-hp-ref', String(m.ref || ''));
+    rs.style.cssText = 'display:none;margin-top:10px;font:12px/1.5 Arial,sans-serif;color:#475569'; body.appendChild(rs);
+    if (m.hpState === 'pending' && prov !== 'paybuddy') showResend(rs, String(m.ref || ''), input, 0);
+    var note = document.createElement('div'); note.textContent = 'Payments are processed securely. Check your M-Pesa balance first, and never share your PIN with anyone.';
     note.style.cssText = 'margin-top:10px;font:11px/1.45 Arial,sans-serif;color:#64748b'; body.appendChild(note);
+    var tkn = document.createElement('div'); tkn.setAttribute('data-tkn', '1'); tkn.textContent = smsOn ? 'Your e-ticket will be sent by SMS and will also appear in this chat once payment is confirmed.' : 'Your ticket will appear in this chat once payment is confirmed.';
+    tkn.style.cssText = 'margin-top:6px;font:11px/1.45 Arial,sans-serif;color:#64748b'; body.appendChild(tkn);
     d.appendChild(body); return d;
   }
 
@@ -576,7 +624,27 @@ if (typeof module !== 'undefined') module.exports = QRM;
       return m.type === 'payment' && !m.unsent && m.t >= bm.t && (!m.payment || !m.payment.ref || m.payment.ref === bm.booking.ref);
     });
   }
+  function renderQuick() {
+    var q = $('enc-quick'); if (!q) return;
+    var clients = Object.keys(store).filter(function (k) { return store[k].from === 'client' && store[k].type !== 'booking'; }).length;
+    var ready = $('enc-form').style.display === 'none', items = null;
+    if (ready && !bookingActive()) {
+      if (clients === 0) items = [['Nairobi \u2192 Kisumu', 'Nairobi to Kisumu'], ['Nairobi \u2192 Busia', 'Nairobi to Busia'], ['Nairobi \u2192 Sirare', 'Nairobi to Sirare']];
+      else if (clients === 1) items = [['Today', 'Travelling today'], ['Tomorrow', 'Travelling tomorrow']];
+    }
+    var key = items ? items.map(function (i) { return i[0]; }).join('|') : '';
+    if (q.getAttribute('data-k') === key) return;
+    q.setAttribute('data-k', key); q.textContent = '';
+    if (!items) { q.style.display = 'none'; return; }
+    items.forEach(function (it) {
+      var b = document.createElement('button'); b.type = 'button'; b.textContent = it[0];
+      b.onclick = function () { if (socket) { tone('out'); socket.emit('msg', it[1]); } };
+      q.appendChild(b);
+    });
+    q.style.display = 'flex';
+  }
   function updateUI() {
+    try { pushGate(); renderQuick(); } catch (e) {}
     // hide the quick buttons (Book a ticket / Check price / Departure times) while a booking is in progress
     var lb0 = lastBooking(), activeBooking = !!(lb0 && lb0.booking && lb0.booking.status !== 'paid' && lb0.booking.status !== 'cancelled');
     $('enc-chips').classList.toggle('enc-hold', activeBooking || payPending());
@@ -699,7 +767,7 @@ if (typeof module !== 'undefined') module.exports = QRM;
   };
 
   // ---- phone notifications (Web Push): shown once after the customer has started a chat ----
-  var pushBar = null;
+  var pushBar = null, pushWant = false;
   function pushSupported() { return !!(window.isSecureContext && 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window); }
   var pushSame = (base === location.origin); // false when the website is on another address than the chat server (the usual case)
   function b64ToU8(b) { var p = '='.repeat((4 - b.length % 4) % 4), r = atob((b + p).replace(/-/g, '+').replace(/_/g, '/')), o = new Uint8Array(r.length); for (var i = 0; i < r.length; i++) o[i] = r.charCodeAt(i); return o; }
@@ -718,22 +786,22 @@ if (typeof module !== 'undefined') module.exports = QRM;
       });
     }).then(function (sub) { if (socket) socket.emit('push:subscribe', { sub: sub.toJSON(), icon: base + '/images/logo.webp' }); return sub; });
   }
-  function hidePushBar(days) { if (pushBar && pushBar.parentNode) pushBar.parentNode.removeChild(pushBar); pushBar = null; if (days) { try { localStorage.setItem('enc_pushno', String(Date.now() + days * 864e5)); } catch (e) {} } }
+  function hidePushBar(days) { pushWant = false; if (pushBar && pushBar.parentNode) pushBar.parentNode.removeChild(pushBar); pushBar = null; if (days) { try { localStorage.setItem('enc_pushno', String(Date.now() + days * 864e5)); } catch (e) {} } }
   function showPushBar() {
     if (pushBar) return;
-    pushBar = document.createElement('div');
-    pushBar.setAttribute('role', 'region');
-    pushBar.setAttribute('aria-label', 'Easy Coach notification settings');
-    pushBar.style.cssText = 'display:flex;flex-direction:column;gap:12px;margin:10px 8px;padding:15px;background:#fff;border:1px solid #d7e8fb;border-radius:16px;box-shadow:0 5px 18px rgba(20,70,120,.10);font:13px/1.45 Arial,sans-serif;color:#243447';
-    var head = document.createElement('div'); head.style.cssText = 'display:flex;align-items:center;gap:11px';
-    var badge = document.createElement('div'); badge.textContent = '🔔'; badge.style.cssText = 'width:42px;height:42px;flex:0 0 42px;display:flex;align-items:center;justify-content:center;border-radius:13px;background:#eaf4ff;font-size:21px';
-    var copy = document.createElement('div'); copy.style.cssText = 'min-width:0;display:flex;flex-direction:column;gap:3px';
-    var title = document.createElement('div'); title.textContent = 'Stay Updated with Easy Coach'; title.style.cssText = 'font-size:15px;font-weight:700;line-height:1.25;color:#123b66';
-    var desc = document.createElement('div'); desc.textContent = 'Turn on notifications to receive ' + 'booking confirmations, payment updates and replies from our support team' + '.'; desc.style.cssText = 'font-size:12.5px;color:#526579;line-height:1.45';
-    copy.appendChild(title); copy.appendChild(desc); head.appendChild(badge); head.appendChild(copy);
-    var actions = document.createElement('div'); actions.style.cssText = 'display:flex;align-items:center;gap:9px';
-    var on = document.createElement('button'); on.type = 'button'; on.textContent = 'Enable Notifications'; on.style.cssText = 'flex:1;min-height:40px;border:0;border-radius:10px;background:#1685d5;color:#fff;padding:10px 14px;font:bold 13px Arial,sans-serif;cursor:pointer;box-shadow:0 2px 6px rgba(22,133,213,.20)';
-    var no = document.createElement('button'); no.type = 'button'; no.textContent = 'Not now'; no.style.cssText = 'min-height:40px;border:1px solid #dbe5ef;border-radius:10px;background:#fff;color:#526579;padding:9px 12px;font:600 12px Arial,sans-serif;cursor:pointer';
+    // centred permission dialog (bell, one question, Allow / Don't allow), shown inside the chat window
+    pushBar = document.createElement('div'); pushBar.setAttribute('role', 'dialog'); pushBar.setAttribute('aria-modal', 'true');
+    pushBar.style.cssText = 'position:absolute;left:0;right:0;top:0;bottom:0;z-index:50;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;padding:20px';
+    var card = document.createElement('div');
+    card.style.cssText = 'width:100%;max-width:330px;background:#fff;border-radius:22px;padding:26px 18px 10px;text-align:center;font-family:Arial,sans-serif;color:#111;box-shadow:0 10px 30px rgba(0,0,0,.3)';
+    var bell = document.createElement('div');
+    bell.innerHTML = '<svg width="30" height="30" viewBox="0 0 24 24" fill="#d71920" aria-hidden="true"><path d="M12 22a2.2 2.2 0 0 0 2.2-2.2h-4.4A2.2 2.2 0 0 0 12 22zm6.6-6.2V11a6.6 6.6 0 0 0-5.1-6.4V3.9a1.5 1.5 0 0 0-3 0v.7A6.6 6.6 0 0 0 5.4 11v4.8L3.5 17.7V19h17v-1.3z"/></svg>';
+    var q = document.createElement('div'); q.style.cssText = 'margin:14px 0 18px;font-size:16px;line-height:1.4';
+    q.appendChild(document.createTextNode('Allow ')); var qb = document.createElement('b'); qb.textContent = 'Easy Coach'; q.appendChild(qb);
+    q.appendChild(document.createTextNode(' to send you notifications about your booking?'));
+    var tx = q;
+    var on = document.createElement('button'); on.type = 'button'; on.textContent = 'Allow'; on.style.cssText = 'display:block;width:100%;border:0;background:none;color:#d71920;padding:16px 8px;font:600 16px Arial,sans-serif;cursor:pointer';
+    var no = document.createElement('button'); no.type = 'button'; no.textContent = 'Don\u2019t allow'; no.style.cssText = 'display:block;width:100%;border:0;background:none;color:#d71920;padding:16px 8px;font:600 16px Arial,sans-serif;cursor:pointer';
     on.onclick = function () {
       if (!pushSame) { openPushPopup(); return; }
       var done = false;
@@ -744,14 +812,13 @@ if (typeof module !== 'undefined') module.exports = QRM;
       try { var r = Notification.requestPermission(after); if (r && r.then) r.then(after); } catch (e) { hidePushBar(7); }
     };
     no.onclick = function () { hidePushBar(7); };
-    actions.appendChild(on); actions.appendChild(no);
-    pushBar.appendChild(head); pushBar.appendChild(actions);
-    var anchor = $('enc-msgs'); if (anchor && anchor.parentNode) anchor.parentNode.insertBefore(pushBar, anchor.nextSibling);
+    card.appendChild(bell); card.appendChild(tx); card.appendChild(on); card.appendChild(no); pushBar.appendChild(card);
+    var host = $('enc-box'); if (host) { if (getComputedStyle(host).position === 'static') host.style.position = 'relative'; host.appendChild(pushBar); }
   }
   // website and chat server are on different addresses: notifications are set up in a small page on the chat server's address
   function openPushPopup() {
     var w = window.open(base + '/push-enable.html?id=' + encodeURIComponent(id) + '&site=' + encodeURIComponent(location.origin) + '&icon=' + encodeURIComponent(base + '/images/logo.webp'), 'encpush', 'width=420,height=520');
-    if (!w) toast('Please allow pop-ups for this site, then tap Turn on again.');
+    if (!w) toast('Please allow pop-ups for this site, then tap Enable again.');
   }
   window.addEventListener('message', function (e) {
     if (e.origin !== base || !e.data || e.data.type !== 'enc-push') return;
@@ -763,11 +830,20 @@ if (typeof module !== 'undefined') module.exports = QRM;
   function pushInit() {
     pushVis();
     if (!pushSupported()) return;
-    if (!pushSame) { try { if (localStorage.getItem('enc_pushon') || +localStorage.getItem('enc_pushno') > Date.now()) return; } catch (e) {} showPushBar(); return; }
+    if (!pushSame) { try { if (localStorage.getItem('enc_pushon') || +localStorage.getItem('enc_pushno') > Date.now()) return; } catch (e) {} pushWant = true; pushGate(); return; }
     if (Notification.permission === 'granted') { pushSubscribe().catch(function () {}); return; } // refresh this device's subscription on every visit
     if (Notification.permission !== 'default') return;
     try { if (+localStorage.getItem('enc_pushno') > Date.now()) return; } catch (e) {}
-    showPushBar();
+    pushWant = true; pushGate();
+  }
+  // show the banner only after the customer has written to us, and never while a booking / payment is in progress
+  function hasClientMsg() { return Object.keys(store).some(function (k) { return store[k].from === 'client' && store[k].type !== 'booking'; }); }
+  function bookingActive() { var lb = lastBooking(); return !!(lb && lb.booking && lb.booking.status !== 'paid' && lb.booking.status !== 'cancelled'); }
+  function pushGate() {
+    if (!pushWant) return;
+    var ok = hasClientMsg() && !bookingActive();
+    if (ok && !pushBar) showPushBar();
+    else if (!ok && pushBar && pushBar.parentNode) { pushBar.parentNode.removeChild(pushBar); pushBar = null; }
   }
 
   function connect(name, phone) {
@@ -785,7 +861,7 @@ if (typeof module !== 'undefined') module.exports = QRM;
         // Seen status comes only from the agent's explicit read event on the server.
         msgs.innerHTML = ''; store = {}; closeMenu(); h.forEach(add); updateUI();
         h.forEach(function (m) { if (m.t > lastT) lastT = m.t; });
-        if (!h.length && !awaitingBooking) add({ from: 'agent', text: 'Welcome to Easy Coach. How may we assist you today? Kindly share your departure town, destination and travel date, and we will gladly arrange your booking.' });
+        if (!h.length && !awaitingBooking) add({ from: 'agent', text: 'Welcome to Easy Coach. Where are you travelling from, to, and on what date?' });
         if (box.style.display === 'flex') setSeen(lastT);
         else {
           // customer came back to the site: count agent messages sent while they were away
@@ -822,8 +898,10 @@ if (typeof module !== 'undefined') module.exports = QRM;
         Array.prototype.forEach.call(cards, function (b) {
           if (b.getAttribute('data-hp-ref') !== String(r.ref)) return;
           if (r.success && r.manual) { b.classList.remove('enc-hp-go'); b.textContent = 'Request received. Keep your phone nearby'; b.disabled = true; }
-          else if (r.success) { b.classList.remove('enc-hp-go'); var up = b.getAttribute('data-hp-phone') || ''; if (/^\+?254/.test(up)) up = '0' + up.replace(/^\+?254/, ''); b.textContent = 'M-Pesa prompt sent' + (up ? ' to ' + up.replace(/^(\d{4})(\d{3})(\d{3})$/, '$1 $2 $3') : '') + '. Enter your PIN'; b.disabled = true; }
-          else { b.disabled = false; b.classList.add('enc-hp-go'); hpLabel(b, b.getAttribute('data-hp-amt') || '', b.getAttribute('data-hp-prov') || ''); b.style.opacity = '1'; if (r.message) toast(r.message); }
+          else if (r.success) { b.classList.remove('enc-hp-go'); var up = b.getAttribute('data-hp-phone') || ''; if (/^\+?254/.test(up)) up = '0' + up.replace(/^\+?254/, ''); b.textContent = 'M-Pesa prompt sent' + (up ? ' to ' + up.replace(/^(\d{4})(\d{3})(\d{3})$/, '$1 $2 $3') : '') + '. Enter your PIN'; b.disabled = true;
+            var rse = b.parentNode && b.parentNode.querySelector('.enc-resend'), inp = b.parentNode && b.parentNode.querySelector('input');
+            if (rse && inp && !r.manual && b.getAttribute('data-hp-prov') !== 'paybuddy') showResend(rse, String(r.ref), inp, 0); }
+          else { var rse2 = b.parentNode && b.parentNode.querySelector('.enc-resend'); if (rse2) rse2.style.display = 'none'; b.disabled = false; b.classList.add('enc-hp-go'); hpLabel(b, b.getAttribute('data-hp-amt') || '', b.getAttribute('data-hp-prov') || ''); b.style.opacity = '1'; if (r.message) toast(r.message); }
         });
       });
       socket.on('msgUpdate', function (m) {

@@ -49,7 +49,7 @@ button.go{background:#D71920;color:#fff;border:0;border-radius:10px;padding:11px
       <input id="p_name" placeholder="Account name"><input id="p_amount" type="number" placeholder="Amount KES">
       <input id="p_note" placeholder="Note (optional)"><button class="go" id="pk">Send payment details</button></div>
     <div id="pm" style="display:none;align-items:center;gap:6px;padding:8px 10px;background:#fff;border-top:1px solid #eee;font-size:13px;flex-wrap:wrap"><b>Pay method:</b><button type="button" class="go" id="pm_hb" style="padding:7px 12px">HashBack (auto)</button><button type="button" class="go" id="pm_pb" style="padding:7px 12px">PayBuddy (manual)</button><small id="pm_note" style="color:#6b7280"></small></div>
-    <div id="bar"><button class="go" id="tk">🎫</button><button class="go" id="pay">💳</button><button class="go" id="clr" style="background:#6b7280">🧹</button><textarea id="t" rows="1" placeholder="Reply..."></textarea><button class="go" id="send">Send</button></div></div>
+    <div id="bar"><button class="go" id="tk">🎫</button><button class="go" id="pay">💳</button><button class="go" id="clr" style="background:#6b7280">🧹</button><button class="go" id="delc" title="Delete customer" style="background:#7f1d1d">🗑️</button><textarea id="t" rows="1" placeholder="Reply..."></textarea><button class="go" id="send">Send</button></div></div>
 </main>
 <script src="/socket.io/socket.io.js"></script>
 <script>
@@ -64,6 +64,8 @@ $('in').onclick=function(){
   sock.on('sessions',function(a){a.forEach(function(c){S[c.id]=c});render();if(cur&&S[cur])show(false)});
   sock.on('paidClaim',function(p){flash('💰 '+(p.name||'Customer')+' says they have paid · '+p.ref+' · KES '+p.amount+'. Check M-Pesa, then send the ticket. Tap to open.',p.id)});
   sock.on('payDup',function(p){flash('ℹ️ Payment details were already sent for '+(p.ref||'this booking')+'. A second card was not sent.',p.id,'#2563eb')});
+  sock.on('customerDeleted',function(p){delete S[p.id];if(cur===p.id){cur=null;$('msgs').innerHTML='';$('main').classList.remove('open');$('title').textContent='Easy Coach Online Booking';paintPm()}render()});
+  sock.on('deleteCustomer:result',function(r){flash((r.ok?'🗑️ ':'⚠️ ')+r.message,null,r.ok?'#16a34a':'#b45309')});
   sock.on('duty',function(d){DUTY=!!(d&&d.on);paintDuty()});
   sock.on('backupStk:result',function(r){flash((r.ok?'⚡ ':'⚠️ ')+r.message,r.id,r.ok?'#16a34a':'#b45309')});
   sock.on('paybuddyRequest',function(p){beep();flash('💳 PAYBUDDY · '+(p.name||'Customer')+' tapped Pay · '+p.phone+' · KES '+p.amount+' · '+p.ref+'. Send the M-Pesa prompt from PayBuddy now. Tap to open.',p.id,'#b45309')});
@@ -204,6 +206,7 @@ $('pk').onclick=function(){
   p.showPaymentNotice = DEF.showPaymentNotice !== false;
   sock.emit('payment',{id:cur,p:p});tone('out');$('pf').style.display='none';$('p_amount').value='';$('p_note').value=''};
 $('clr').onclick=function(){if(!cur)return;if(confirm('Clear this chat from the customer\'s side? Their screen will go empty, but you keep the full record here.')){sock.emit('clearChat',{id:cur});tone('out')}};
+$('delc').onclick=function(){if(!cur||!S[cur])return;var c=S[cur];if(confirm('Delete '+(c.name||'Guest')+' ('+(c.phone||'no phone')+') permanently? This removes the whole chat, bookings and tickets for this customer and cannot be undone.')){sock.emit('deleteCustomer',{id:cur});tone('out')}};
 $('send').onclick=send;$('t').oninput=function(){this.style.height='auto';this.style.height=Math.min(this.scrollHeight,120)+'px'};
 $('t').onkeydown=function(e){if(e.key==='Enter'&&!e.shiftKey&&window.matchMedia('(pointer:fine)').matches){e.preventDefault();send()}};
 function paintDuty(){var b=$('duty');b.textContent='On duty: '+(DUTY?'ON':'OFF');b.style.background=DUTY?'#16a34a':'#fff';b.style.color=DUTY?'#fff':'#6b7280';paintPm()}
