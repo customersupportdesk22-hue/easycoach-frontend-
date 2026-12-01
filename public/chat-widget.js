@@ -22,9 +22,16 @@
 .enc-m{white-space:pre-wrap;max-width:80%;padding:9px 12px;border-radius:14px;font-size:15px;line-height:1.35;word-wrap:break-word;box-shadow:0 1px 1px rgba(0,0,0,.08)}
 .enc-c{align-self:flex-end;background:#d9fdd3;color:#111;border-bottom-right-radius:4px}
 .enc-a{align-self:flex-start;background:#fff;color:#111;border-bottom-left-radius:4px}
-.enc-t{max-width:95%;padding:0;border:2px dashed #d71920;background:#fff;color:#111}
-.tk{padding:10px}.tk h4{margin:0 0 6px;color:#d71920}.tk td{padding:2px 8px 2px 0;font-size:14px}.tk td:first-child{color:#6b7280}
-.tk .go{margin-top:8px;width:100%}
+.enc-t{max-width:92%;width:330px;padding:0;border:1px solid #d1d5db;background:#fff;color:#111;box-shadow:0 1px 4px rgba(0,0,0,.15)}
+.tk{padding:16px 14px 12px;font-family:"Courier New",Courier,monospace;font-size:13px;line-height:1.55;color:#111}
+.tk .tt{text-align:center;font-weight:bold;font-size:22px;letter-spacing:1px}
+.tk .st{text-align:center;font-size:12px;margin-top:2px}
+.tk hr{border:0;border-top:1px dashed #555;margin:9px 0}
+.tk .r{display:grid;grid-template-columns:122px 10px 1fr;align-items:start}
+.tk .r span:first-child{text-transform:uppercase}.tk .r b{font-weight:normal;word-break:break-word}
+.tk .qrs{display:flex;justify-content:space-around;margin:10px 0 4px;line-height:0}
+.tk .ft{text-align:center;font-size:12px;line-height:1.5}
+.tk .go{margin-top:10px;width:100%;font-family:Arial,sans-serif}
 .enc-p{max-width:95%;padding:0;border:2px solid #25D366;background:#fff;color:#111}
 .pay{padding:12px}.pay h4{margin:0 0 8px;color:#075E54}.pay table{width:100%}.pay td{padding:4px 0;font-size:14px;vertical-align:middle}.pay td:first-child{color:#6b7280;padding-right:10px}
 .pay .cp{background:#e7fbe9;color:#075E54;border:1px solid #25D366;border-radius:12px;padding:3px 10px;font-size:12px;margin-left:6px}
@@ -201,16 +208,35 @@ if (typeof module !== 'undefined') module.exports = QRM;
   function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
   function rows(t) { return [['Booking reference', t.no], ['Passenger', t.name], ['Phone', t.phone], ['From', t.from], ['To', t.to],
     ['Date', t.date], ['Departure', t.time], ['Bus', t.bus], ['Seat', t.seat], ['Fare', 'KES ' + t.price]]; }
+  // receipt-style ticket (like the printed bus receipt): no company phone line, passenger Tel No kept
+  function tkReport(time) {
+    var m = /(\d{1,2}):(\d{2})\s*([AaPp][Mm])?/.exec(String(time || '')); if (!m) return '';
+    var h = parseInt(m[1], 10), mi = parseInt(m[2], 10), ap = m[3] ? m[3].toUpperCase() : '';
+    if (ap === 'PM' && h < 12) h += 12; if (ap === 'AM' && h === 12) h = 0;
+    var tot = (h * 60 + mi - 30 + 1440) % 1440, rh = Math.floor(tot / 60), rm = tot % 60;
+    function z(n) { return (n < 10 ? '0' : '') + n; }
+    if (ap) { var h12 = rh % 12 || 12; return z(h12) + ':' + z(rm) + ' ' + (rh >= 12 ? 'PM' : 'AM'); }
+    return z(rh) + ':' + z(rm);
+  }
+  function tkBody(t, qpx) {
+    var price = String(t.price || '').replace(/[^\d]/g, ''); price = price ? price.replace(/\B(?=(\d{3})+(?!\d))/g, ',') + ' KES' : '';
+    var list = [['Ticket Number', t.no], ['Passenger', t.name], ['Tel No', t.phone], ['Travel Date', t.date], ['Seat No', String(t.seat || '').toUpperCase()],
+      ['Bus Number', t.bus], ['Trip', (t.from + ' - ' + t.to).toUpperCase()], ['Report Time', tkReport(t.time)], ['Departure Time', t.time], ['Fare Price', price]];
+    var q = tkQR(t, qpx);
+    return '<div class="tt">EASY COACH</div><div class="st">Bus Ticket Receipt</div><hr>' +
+      list.filter(function (r) { return r[1]; }).map(function (r) { return '<div class="r"><span>' + esc(r[0]) + '</span><span>:</span><b>' + esc(r[1]) + '</b></div>'; }).join('') +
+      '<hr>' + (t.issued ? '<div class="ft">Issued: ' + esc(t.issued) + '</div><hr>' : '') +
+      '<div class="qrs">' + q + q + '</div><hr><div class="ft">Terms &amp; Conditions Apply<br>www.easycoachbooking.co.ke</div>';
+  }
   function ticket(t) {
     var d = document.createElement('div'); d.className = 'enc-m enc-a enc-t';
-    d.innerHTML = '<div class="tk"><h4>🎫 EASY COACH TICKET</h4><table>' +
-      rows(t).filter(function (r) { return r[1]; }).map(function (r) { return '<tr><td>' + r[0] + '</td><td><b>' + esc(r[1]) + '</b></td></tr>'; }).join('') +
-      '</table><div style="text-align:center;margin:10px 0 2px">' + tkQR(t, 132) + '<div style="font-size:11px;color:#667;margin-top:2px">Scan at boarding</div></div><button class="go">Print / Save PDF</button></div>';
+    d.innerHTML = '<div class="tk">' + tkBody(t, 100) + '<button class="go">Print / Save PDF</button></div>';
     d.querySelector('button').onclick = function () {
-      var w = window.open('', '_blank');
-      w.document.write('<title>' + esc(t.no) + '</title><body style="font-family:sans-serif;max-width:420px;margin:20px auto;border:3px dashed #ff5c00;padding:16px"><h2 style="color:#d71920">EASY COACH TICKET</h2><table cellpadding=5>' +
-        rows(t).filter(function (r) { return r[1]; }).map(function (r) { return '<tr><td>' + r[0] + '</td><td><b>' + esc(r[1]) + '</b></td></tr>'; }).join('') +
-        '</table><div style="text-align:center;margin:10px 0">' + tkQR(t, 160) + '</div><p>Show this ticket when boarding.</p>');
+      var w = window.open('', '_blank'); if (!w) return;
+      w.document.write('<title>' + esc(t.no) + '</title><style>body{margin:0}.tk{max-width:340px;margin:16px auto;padding:16px 14px;font-family:"Courier New",Courier,monospace;font-size:13px;line-height:1.55;color:#111}' +
+        '.tt{text-align:center;font-weight:bold;font-size:22px}.st,.ft{text-align:center;font-size:12px}hr{border:0;border-top:1px dashed #555;margin:9px 0}' +
+        '.r{display:grid;grid-template-columns:122px 10px 1fr}.r span:first-child{text-transform:uppercase}.r b{font-weight:normal}.qrs{display:flex;justify-content:space-around;margin:10px 0 4px;line-height:0}</style>' +
+        '<body><div class="tk">' + tkBody(t, 120) + '</div>');
       w.document.close(); w.print();
     };
     return d;
