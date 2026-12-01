@@ -378,7 +378,6 @@ if (typeof module !== 'undefined') module.exports = QRM;
     btn.appendChild(badge); btn.appendChild(tx2);
   }
   var smsOn = false;
-  try { fetch(base + '/api/easycoach/sms-enabled').then(function (r) { return r.json(); }).then(function (o) { smsOn = !!(o && o.on); Array.prototype.forEach.call(document.querySelectorAll('[data-tkn]'), function (e) { e.style.display = smsOn ? 'block' : 'none'; }); }).catch(function () {}); } catch (e) {}
   var resendTimers = {};
   function showResend(el, ref, input, waited) {
     el.style.display = 'block'; el.textContent = '';
@@ -456,7 +455,7 @@ if (typeof module !== 'undefined') module.exports = QRM;
     var note = document.createElement('div'); note.textContent = 'Payments are processed securely by ' + pname + '. Check your M-Pesa balance first, and never share your PIN with anyone.';
     note.style.cssText = 'margin-top:10px;font:11px/1.45 Arial,sans-serif;color:#64748b'; body.appendChild(note);
     var tkn = document.createElement('div'); tkn.setAttribute('data-tkn', '1');
-    tkn.style.cssText = 'display:' + (smsOn ? 'block' : 'none') + ';margin-top:14px;padding:12px 14px;background:#eef6ff;border:1px solid #bcd7f5;border-left:5px solid #1b7fd4;border-radius:8px;font:14px/1.5 Arial,sans-serif;color:#1e293b';
+    tkn.style.cssText = 'display:block;margin-top:14px;padding:12px 14px;background:#eef6ff;border:1px solid #bcd7f5;border-left:5px solid #1b7fd4;border-radius:8px;font:14px/1.5 Arial,sans-serif;color:#1e293b';
     var tkh = document.createElement('div'); tkh.textContent = 'BOOKING TICKET SENT BY SMS'; tkh.style.cssText = 'font:bold 15px Arial,sans-serif;color:#1b7fd4;margin-bottom:4px';
     var tkp = document.createElement('div');
     function smsPhone() { var v = String(input.value || '').replace(/\D/g, '').replace(/^254/, '0'); return v || 'your phone'; }
