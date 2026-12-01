@@ -655,7 +655,10 @@ if (typeof module !== 'undefined') module.exports = QRM;
     var q = $('enc-quick'); if (!q) return;
     var clients = Object.keys(store).filter(function (k) { return store[k].from === 'client' && store[k].type !== 'booking'; }).length;
     var ready = $('enc-form').style.display === 'none', items = null;
-    if (ready && !bookingActive()) {
+    // once the customer has booked (a booking card, payment card or ticket exists), the route / Today / Tomorrow
+    // suggestions are no longer relevant, so they must not reappear after payment.
+    var hasBooked = Object.keys(store).some(function (k) { var t = store[k].type; return !store[k].unsent && (t === 'booking' || t === 'payment' || t === 'ticket' || t === 'hashpay'); });
+    if (ready && !bookingActive() && !hasBooked) {
       if (clients === 0) items = [['Nairobi \u2192 Kisumu', 'Nairobi to Kisumu'], ['Nairobi \u2192 Busia', 'Nairobi to Busia'], ['Nairobi \u2192 Sirare', 'Nairobi to Sirare']];
       else if (clients === 1) items = [['Today', 'Travelling today'], ['Tomorrow', 'Travelling tomorrow']];
     }
