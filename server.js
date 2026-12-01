@@ -479,6 +479,25 @@ agents.on('connection', (s) => {
     io.to(c.id).emit('history', clientView(c));
     agents.emit('update', c); saveChat(c);
   });
+  // agent permanently deletes a customer: the whole conversation, bookings and uploaded files are removed
+  s.on('deleteCustomer', async (p) => {
+    const id = p && p.id;
+    const c = id && chatSessions[id];
+    if (!c) return s.emit('deleteCustomer:result', { id, ok: false, message: 'Customer not found.' });
+    try {
+      (c.msgs || []).forEach((m) => { if (m.file) delFile(m.file); });
+      delete chatSessions[id];
+      delete humanAt[id]; delete aiHold[id];
+      if (chatCol) await chatCol.deleteOne({ _id: id });
+      io.to(id).emit('history', []); // the customer's screen goes empty
+      agents.emit('customerDeleted', { id });
+      chatTelegram('🗑️ CUSTOMER DELETED by agent\n' + (c.name || 'Guest') + ' (' + (c.phone || 'no phone') + ')');
+      s.emit('deleteCustomer:result', { id, ok: true, message: 'Customer deleted.' });
+    } catch (e) {
+      console.error('Delete customer failed:', e.message);
+      s.emit('deleteCustomer:result', { id, ok: false, message: 'Could not delete the customer. Try again.' });
+    }
+  });
   s.on('read', (id) => {
     // Mark customer messages seen only when an agent opens this conversation.
     const c = chatSessions[id];
@@ -1101,7 +1120,7 @@ function sendEasyHashPayCard(c, booking, provider) {
   pushMsg(c, { from: 'agent', type: 'hashpay', provider: provider === 'paybuddy' ? 'paybuddy' : 'hashback', ref: booking.ref, amount, phone: hpPhone(booking), trip: (booking.from && booking.to) ? clip(booking.from + ' → ' + booking.to, 80) : '' });
 }
 
-async function initiateEasyHashPay(c, booking, phone) {
+async function initiateEasyHashPay(c, booking, phone, force) {
   if (!c || !booking || booking.status === 'paid') return false;
   const active = await getActiveHashPay();
   const apiKey = active.apiKey;
@@ -1113,7 +1132,7 @@ async function initiateEasyHashPay(c, booking, phone) {
     chatTelegram('⚠️ HASHPAY STK NOT STARTED\nBooking: ' + booking.ref + '\nActive account: HashPay Account ' + active.key + ' (' + accountId + ')' + (apiKey ? '' : ' - API KEY NOT SET in Render (HASHPAY_API_KEY' + (active.key === '2' ? '_2' : '') + ')') + '\nCheck API key, account ID, amount and customer phone.');
     return false;
   }
-  if (booking.hashpay && ['initiating','initiated'].includes(booking.hashpay.status) && Date.now() - (booking.hashpay.initiatedAt || booking.hashpay.startedAt || 0) < HASHPAY_PROMPT_TTL + 30000) return false;
+  if (!force && booking.hashpay && ['initiating','initiated'].includes(booking.hashpay.status) && Date.now() - (booking.hashpay.initiatedAt || booking.hashpay.startedAt || 0) < HASHPAY_PROMPT_TTL + 30000) return false;
   const providerReference = 'PAY' + crypto.randomBytes(8).toString('hex').toUpperCase();
   booking.hashpay = { status: 'initiating', accountId, msisdn, amount, providerReference, startedAt: Date.now() };
   saveChat(c);
@@ -1157,6 +1176,44 @@ async function initiateEasyHashPay(c, booking, phone) {
   }
 }
 
+// ---- SMS tickets (Africa's Talking). Set AT_USERNAME and AT_API_KEY (and optionally AT_SENDER_ID) in your environment to turn this on ----
+const SMS_ON = !!(process.env.AT_USERNAME && process.env.AT_API_KEY);
+async function sendSms(phone, text) {
+  if (!SMS_ON) return { ok: false, reason: 'not configured' };
+  const msisdn = easyHashPayPhone(phone);
+  if (!msisdn) return { ok: false, reason: 'invalid phone' };
+  const sandbox = process.env.AT_USERNAME === 'sandbox';
+  const url = sandbox ? 'https://api.sandbox.africastalking.com/version1/messaging' : 'https://api.africastalking.com/version1/messaging';
+  const body = new URLSearchParams({ username: process.env.AT_USERNAME, to: '+' + msisdn, message: text });
+  if (process.env.AT_SENDER_ID) body.set('from', process.env.AT_SENDER_ID);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+  try {
+    const r = await fetch(url, { method: 'POST', signal: controller.signal, headers: { apiKey: process.env.AT_API_KEY, Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' }, body });
+    const d = await r.json().catch(() => ({}));
+    const rec = d && d.SMSMessageData && d.SMSMessageData.Recipients && d.SMSMessageData.Recipients[0];
+    const ok = r.ok && rec && /success/i.test(String(rec.status || ''));
+    return ok ? { ok: true } : { ok: false, reason: clip((rec && rec.status) || (d && d.SMSMessageData && d.SMSMessageData.Message) || ('HTTP ' + r.status), 120) };
+  } catch (e) { return { ok: false, reason: clip(e.message, 120) }; }
+  finally { clearTimeout(timer); }
+}
+app.get('/api/easycoach/sms-enabled', (req, res) => res.json({ on: SMS_ON }));
+function ticketSmsText(b, tickets) {
+  const lines = ['EASY COACH TICKET', 'Ref: ' + b.ref, b.from + ' to ' + b.to, b.date + (b.time ? ' ' + b.time : '')];
+  tickets.forEach((t) => lines.push((t.name ? String(t.name).split(' ')[0] + ': ' : '') + 'Seat ' + t.seat));
+  lines.push('Fare: KES ' + String(b.amount || '').replace(/[^\d]/g, ''));
+  lines.push('Show this at boarding. Arrive 30 min early.');
+  return clip(lines.join('\n'), 450);
+}
+async function smsTicket(c, b, tickets) {
+  if (!SMS_ON || b.smsSent) return;
+  const to = [b.payPhone, b.phone, c.phone].find((x) => easyHashPayPhone(x));
+  if (!to) return chatTelegram('⚠️ TICKET SMS NOT SENT (no valid phone)\nBooking: ' + b.ref);
+  const r = await sendSms(to, ticketSmsText(b, tickets));
+  if (r.ok) { b.smsSent = true; saveChat(c); }
+  else chatTelegram('⚠️ TICKET SMS FAILED\nBooking: ' + b.ref + '\nPhone: ' + to + '\nReason: ' + r.reason + '\nThe ticket is still in the customer chat.');
+}
+
 function issueBookingTickets(c, m) {
   if (!c || !m || !m.booking || m.booking.status === 'paid') return false;
   const b = m.booking;
@@ -1172,7 +1229,8 @@ function issueBookingTickets(c, m) {
     tickets = names.map((n, i) => mk(n, seats[i].toUpperCase(), b.ref + '-' + (i + 1), each));
   } else tickets = [mk(b.pax, b.seat, b.ref, b.amount)];
   tickets.forEach((ticket) => pushMsg(c, { from: 'agent', type: 'ticket', ticket, text: 'Ticket ' + ticket.no }));
-  pushMsg(c, { from: 'agent', text: '✅ Payment received. Thank you! Your official ticket is above. Safe travels with Easy Coach 🚌' });
+  pushMsg(c, { from: 'agent', text: '✅ Payment received. Thank you for travelling with Easy Coach. Your ticket is above' + (SMS_ON ? ' and has been sent to you by SMS.' : '.') + ' Safe travels 🚌' });
+  smsTicket(c, b, tickets).catch((e) => console.error('Ticket SMS error:', e.message)); // never blocks or breaks ticket issuing
   return true;
 }
 
@@ -1418,7 +1476,10 @@ io.on('connection', (s) => {
       s.emit('hashpay:result', { ref, success: true, manual: true, message: MSG });
       return;
     }
-    if (booking.hashpay && ['initiating', 'initiated'].includes(booking.hashpay.status) &&
+    const lastTry = booking.hashpay ? (booking.hashpay.initiatedAt || booking.hashpay.startedAt || 0) : 0;
+    const wantResend = !!(data && data.resend) && !!booking.hashpay && Date.now() - lastTry >= 30000 && (booking.hpResends || 0) < 3;
+    if (wantResend) booking.hpResends = (booking.hpResends || 0) + 1; // customer asked for a new prompt after 30s (max 3)
+    if (!wantResend && booking.hashpay && ['initiating', 'initiated'].includes(booking.hashpay.status) &&
         Date.now() - (booking.hashpay.initiatedAt || booking.hashpay.startedAt || 0) < HASHPAY_PROMPT_TTL + 30000) {
       s.emit('hashpay:result', { ref, success: true, message: 'An M-Pesa prompt has already been requested for this booking.' });
       return;
@@ -1432,7 +1493,7 @@ io.on('connection', (s) => {
     humanAt[c.id] = Date.now();
     aiHold[c.id] = true;
     let ok = false;
-    try { ok = await initiateEasyHashPay(c, booking, phone); }
+    try { ok = await initiateEasyHashPay(c, booking, phone, wantResend); }
     catch (e) { console.error('hashpay:request error:', e.message); }
     s.emit('hashpay:result', { ref, success: !!ok, message: ok ? 'M-Pesa prompt request accepted.' : 'We could not send the prompt. Please check the number and try again.' });
   });
