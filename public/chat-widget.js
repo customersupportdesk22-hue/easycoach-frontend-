@@ -373,12 +373,12 @@ if (typeof module !== 'undefined') module.exports = QRM;
     var tx = document.createElement('b'); tx.textContent = 'M-PESA';
     tx.style.cssText = 'font:900 12px Arial,sans-serif;color:#43b02a;letter-spacing:.3px;white-space:nowrap';
     badge.appendChild(tx);
-    var tx2 = document.createElement('span'); tx2.textContent = 'Pay KES ' + amt + ' with M-Pesa';
+    var tx2 = document.createElement('span'); tx2.textContent = 'Pay Now KES ' + amt + ' to Easy Coach via ' + (prov === 'paybuddy' ? 'PAYBUDDY' : 'HashBack');
     tx2.style.cssText = 'text-align:left;line-height:1.25';
     btn.appendChild(badge); btn.appendChild(tx2);
   }
   var smsOn = false;
-  try { fetch(base + '/api/easycoach/sms-enabled').then(function (r) { return r.json(); }).then(function (o) { smsOn = !!(o && o.on); Array.prototype.forEach.call(document.querySelectorAll('[data-tkn]'), function (e) { if (smsOn) e.textContent = 'Your e-ticket will be sent by SMS and will also appear in this chat once payment is confirmed.'; }); }).catch(function () {}); } catch (e) {}
+  try { fetch(base + '/api/easycoach/sms-enabled').then(function (r) { return r.json(); }).then(function (o) { smsOn = !!(o && o.on); Array.prototype.forEach.call(document.querySelectorAll('[data-tkn]'), function (e) { e.style.display = smsOn ? 'block' : 'none'; }); }).catch(function () {}); } catch (e) {}
   var resendTimers = {};
   function showResend(el, ref, input, waited) {
     el.style.display = 'block'; el.textContent = '';
@@ -450,17 +450,19 @@ if (typeof module !== 'undefined') module.exports = QRM;
     if (m.hpState === 'paid') { pay.disabled = true; pay.textContent = '✅ Payment confirmed'; pay.style.opacity = '.7'; input.disabled = true; }
     else if (m.hpState === 'pending') { pay.disabled = true; pay.textContent = prov === 'paybuddy' ? 'Request received. Keep your phone nearby' : 'M-Pesa prompt requested. Check your phone'; pay.style.opacity = '.7'; }
     var pname = prov === 'paybuddy' ? 'PayBuddy' : 'HashBack';
-    var hbnote = document.createElement('div'); hbnote.style.cssText = 'margin-top:10px;padding:8px 10px;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;font:12px/1.45 Arial,sans-serif;color:#14532d';
-    var hbb = document.createElement('b'); hbb.textContent = pname;
-    hbnote.appendChild(document.createTextNode('Your M-Pesa prompt will show ')); hbnote.appendChild(hbb);
-    hbnote.appendChild(document.createTextNode(', our secure payment partner for Easy Coach. Enter your M-Pesa PIN to confirm.')); body.appendChild(hbnote);
     var rs = document.createElement('div'); rs.className = 'enc-resend'; rs.setAttribute('data-hp-ref', String(m.ref || ''));
     rs.style.cssText = 'display:none;margin-top:10px;font:12px/1.5 Arial,sans-serif;color:#475569'; body.appendChild(rs);
     if (m.hpState === 'pending' && prov !== 'paybuddy') showResend(rs, String(m.ref || ''), input, 0);
-    var note = document.createElement('div'); note.textContent = 'Payments are processed securely. Check your M-Pesa balance first, and never share your PIN with anyone.';
+    var note = document.createElement('div'); note.textContent = 'Payments are processed securely by ' + pname + '. Check your M-Pesa balance first, and never share your PIN with anyone.';
     note.style.cssText = 'margin-top:10px;font:11px/1.45 Arial,sans-serif;color:#64748b'; body.appendChild(note);
-    var tkn = document.createElement('div'); tkn.setAttribute('data-tkn', '1'); tkn.textContent = smsOn ? 'Your e-ticket will be sent by SMS and will also appear in this chat once payment is confirmed.' : 'Your ticket will appear in this chat once payment is confirmed.';
-    tkn.style.cssText = 'margin-top:6px;font:11px/1.45 Arial,sans-serif;color:#64748b'; body.appendChild(tkn);
+    var tkn = document.createElement('div'); tkn.setAttribute('data-tkn', '1');
+    tkn.style.cssText = 'display:' + (smsOn ? 'block' : 'none') + ';margin-top:14px;padding:12px 14px;background:#eef6ff;border:1px solid #bcd7f5;border-left:5px solid #1b7fd4;border-radius:8px;font:14px/1.5 Arial,sans-serif;color:#1e293b';
+    var tkh = document.createElement('div'); tkh.textContent = 'BOOKING TICKET SENT BY SMS'; tkh.style.cssText = 'font:bold 15px Arial,sans-serif;color:#1b7fd4;margin-bottom:4px';
+    var tkp = document.createElement('div');
+    function smsPhone() { var v = String(input.value || '').replace(/\D/g, '').replace(/^254/, '0'); return v || 'your phone'; }
+    function paintSms() { tkp.textContent = 'After successful payment, your booking ticket will be sent by SMS to ' + smsPhone() + '.'; }
+    paintSms(); input.addEventListener('input', paintSms);
+    tkn.appendChild(tkh); tkn.appendChild(tkp); body.appendChild(tkn);
     d.appendChild(body); return d;
   }
 
