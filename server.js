@@ -1221,7 +1221,8 @@ function issueBookingTickets(c, m) {
   io.to(c.id).emit('msgUpdate', m);
   const names = String(b.pax || '').replace(/\(.*?\)/g, '').split(',').map((x) => x.trim()).filter(Boolean);
   const seats = String(b.seat || '').split(/[,\s]+/).map((x) => x.trim()).filter(Boolean);
-  const mk = (name, seat, no, price) => ({ no, name, phone: b.phone, from: b.from, to: b.to, date: b.date, time: b.time, bus: '', seat, price });
+  const issued = new Date().toLocaleString('sv-SE', { timeZone: 'Africa/Nairobi' }).slice(0, 16); // e.g. 2026-12-02 10:15
+  const mk = (name, seat, no, price) => ({ no, name, phone: b.phone, from: b.from, to: b.to, date: b.date, time: b.time, bus: '', seat, price, issued });
   let tickets;
   if (names.length > 1 && names.length === seats.length && seats.every((x) => /^[A-Za-z]?\d{1,2}$/.test(x))) {
     const total = Number(String(b.amount || '').replace(/[^\d]/g, '')) || 0;
