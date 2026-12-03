@@ -40,21 +40,27 @@ function hashpaySignatureOk(rawBody, signature) {
   }
   return false;
 }
-// ---- Both sites share the HashPay accounts, but each account has ONE webhook address. A notice this site cannot match to one of its own
-// bookings is passed on, unchanged, to the other site (HASHPAY_FORWARD_URL). A passed-on notice is never passed on again.
+// ---- All sites share the HashPay accounts, but each account has ONE webhook address (ENA Coach). A notice this site cannot match to one of its own
+// bookings is offered to the other sites listed in HASHPAY_FORWARD_URL (several addresses separated by commas or spaces), one after another, unchanged.
+// Each site answers "NOMATCH" when the booking is not its own, so the next one is tried; an offered notice is never passed on again.
 async function forwardHashPayWebhook(rawBody, signature, payload) {
-  const url = process.env.HASHPAY_FORWARD_URL;
+  const urls = String(process.env.HASHPAY_FORWARD_URL || '').split(/[\s,]+/).filter(u => /^https?:\/\//i.test(u));
+  if (!urls.length) return;
   const ref = 'Checkout ID: ' + clip(payload && (payload.CheckoutRequestID || payload.checkout_id), 120) + '\nEvent: ' + clip(payload && payload.event, 60) + '\nTransaction: ' + clip(payload && (payload.TransactionID || payload.TransactionReceipt), 80);
-  try {
-    const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 8000);
-    let r;
-    try { r = await fetch(url, { method: 'POST', signal: ctl.signal, headers: { 'Content-Type': 'application/json', 'x-hashpay-signature': signature || '', 'x-hashpay-forwarded': '1' }, body: rawBody }); }
-    finally { clearTimeout(t); }
-    if (!r.ok) throw new Error('HTTP ' + r.status);
-    console.log('HashPay notice passed on to the other site:', clip(payload && payload.event, 60));
-  } catch (e) {
-    chatTelegram('⚠️ HASHPAY NOTICE NOT FOUND HERE AND COULD NOT BE PASSED ON TO THE OTHER SITE\n' + ref + '\nReason: ' + e.message + '\nCheck the payment in M-Pesa and confirm the booking by hand.');
+  const problems = [];
+  for (const url of urls) {
+    try {
+      const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 8000);
+      let r, body = '';
+      try { r = await fetch(url, { method: 'POST', signal: ctl.signal, headers: { 'Content-Type': 'application/json', 'x-hashpay-signature': signature || '', 'x-hashpay-forwarded': '1', 'x-hashpay-probe': '1' }, body: rawBody }); body = await r.text(); }
+      finally { clearTimeout(t); }
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      if (String(body).trim() === 'NOMATCH') continue; // not that site's booking: try the next one
+      console.log('HashPay notice taken by another site:', clip(payload && payload.event, 60));
+      return;
+    } catch (e) { problems.push(url.replace(/^https?:\/\//, '').split('/')[0] + ': ' + e.message); }
   }
+  chatTelegram('⚠️ HASHPAY NOTICE NOT FOUND ON ANY SITE\n' + ref + (problems.length ? '\nProblems: ' + problems.join('; ') : '') + '\nCheck the payment in M-Pesa and confirm the booking by hand.');
 }
 app.post('/api/easycoach/hashpay/webhook', express.raw({ type: 'application/json', limit: '256kb' }), async (req, res) => {
   try {
@@ -63,9 +69,10 @@ app.post('/api/easycoach/hashpay/webhook', express.raw({ type: 'application/json
     if (!hashpaySignatureOk(req.body, req.get('x-hashpay-signature'))) return res.status(401).send('Invalid signature');
     const payload = JSON.parse(req.body.toString('utf8'));
     const forwarded = req.get('x-hashpay-forwarded') === '1';
-    const result = await processEasyCoachHashPayWebhook(payload, { forwardable: !forwarded && !!process.env.HASHPAY_FORWARD_URL });
-    res.status(200).send('OK');
-    if (result === 'unmatched') forwardHashPayWebhook(req.body, req.get('x-hashpay-signature'), payload); // not our booking: try the sister site
+    const probe = req.get('x-hashpay-probe') === '1'; // another site is asking: answer NOMATCH (no alert) when the booking is not ours
+    const result = await processEasyCoachHashPayWebhook(payload, { forwardable: probe || (!forwarded && !!process.env.HASHPAY_FORWARD_URL) });
+    res.status(200).send(result === 'unmatched' && probe ? 'NOMATCH' : 'OK');
+    if (result === 'unmatched' && !probe && !forwarded) forwardHashPayWebhook(req.body, req.get('x-hashpay-signature'), payload); // not our booking: try the sister site
     return;
   } catch (e) {
     console.error('HashPay webhook error:', e.message);

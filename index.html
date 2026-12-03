@@ -362,14 +362,13 @@
 </style>
 
 <style>
-.ec-slider{position:relative;margin:12px 16px 0;border-radius:16px;overflow:hidden;aspect-ratio:16/10;background:linear-gradient(135deg,#f3e3e6,#fbf1f2);box-shadow:0 4px 16px rgba(0,0,0,.15);touch-action:pan-y}
+.ec-slider{position:relative;margin:16px 16px 22px;border-radius:16px;overflow:hidden;aspect-ratio:16/10;background:linear-gradient(135deg,#f3e3e6,#fbf1f2);box-shadow:0 4px 16px rgba(0,0,0,.15);touch-action:pan-y}
 .ec-slider img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:center 55%;opacity:0;transition:opacity .8s ease}
 .ec-slider img.on{opacity:1}
 .ec-dots{position:absolute;left:0;right:0;bottom:8px;display:flex;justify-content:center;gap:6px;z-index:2}
 .ec-dots i{width:7px;height:7px;border-radius:50%;background:rgba(255,255,255,.55);transition:all .3s}
 .ec-dots i.on{background:#fff;width:18px;border-radius:4px}
 </style>
-<link rel="preload" as="image" href="/images/slide-01.webp" type="image/webp">
 </head>
 <body>
 <div id="screen-home" class="screen active">
@@ -380,19 +379,6 @@
       <button type="button" class="menu-btn" onclick="toggleMenu()" aria-label="Menu"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg></button>
     </div>
   </header>
-  <div class="ec-slider" id="ecSlider" aria-label="Easy Coach buses">
-    <img src="/images/slide-01.webp" alt="Easy Coach bus 1" class="on" fetchpriority="high" onerror="this.remove()">
-    <img data-src="/images/slide-02.webp" alt="Easy Coach bus 2" decoding="async">
-    <img data-src="/images/slide-03.webp" alt="Easy Coach bus 3" decoding="async">
-    <img data-src="/images/slide-04.webp" alt="Easy Coach bus 4" decoding="async">
-    <img data-src="/images/slide-05.webp" alt="Easy Coach bus 5" decoding="async">
-    <img data-src="/images/slide-06.webp" alt="Easy Coach bus 6" decoding="async">
-    <img data-src="/images/slide-07.webp" alt="Easy Coach bus 7" decoding="async">
-    <img data-src="/images/slide-08.webp" alt="Easy Coach bus 8" decoding="async">
-    <img data-src="/images/slide-09.webp" alt="Easy Coach bus 9" decoding="async">
-    <img data-src="/images/slide-10.webp" alt="Easy Coach bus 10" decoding="async">
-    <div class="ec-dots" id="ecDots"></div>
-  </div>
   <div class="search-container">
     <div class="search-card">
       <div class="input-group">
@@ -418,6 +404,24 @@
       </div>
       <button class="btn-primary" onclick="searchRoutes()"><span></span> Search Bus</button>
     </div>
+  </div>
+
+  <div class="ec-slider" id="ecSlider" aria-label="Easy Coach buses">
+    <img src="/images/slide-01.webp" alt="Easy Coach bus 1" class="on" onerror="this.remove()">
+    <img data-src="/images/slide-11.webp" alt="Easy Coach bus 11" decoding="async">
+    <img data-src="/images/slide-12.webp" alt="Easy Coach bus 12" decoding="async">
+    <img data-src="/images/slide-13.webp" alt="Easy Coach bus 13" decoding="async">
+    <img data-src="/images/slide-14.webp" alt="Easy Coach bus 14" decoding="async">
+    <img data-src="/images/slide-02.webp" alt="Easy Coach bus 2" decoding="async">
+    <img data-src="/images/slide-03.webp" alt="Easy Coach bus 3" decoding="async">
+    <img data-src="/images/slide-04.webp" alt="Easy Coach bus 4" decoding="async">
+    <img data-src="/images/slide-05.webp" alt="Easy Coach bus 5" decoding="async">
+    <img data-src="/images/slide-06.webp" alt="Easy Coach bus 6" decoding="async">
+    <img data-src="/images/slide-07.webp" alt="Easy Coach bus 7" decoding="async">
+    <img data-src="/images/slide-08.webp" alt="Easy Coach bus 8" decoding="async">
+    <img data-src="/images/slide-09.webp" alt="Easy Coach bus 9" decoding="async">
+    <img data-src="/images/slide-10.webp" alt="Easy Coach bus 10" decoding="async">
+    <div class="ec-dots" id="ecDots"></div>
   </div>
 
   <section class="home-section dest-section">
