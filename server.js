@@ -80,6 +80,23 @@ app.post('/api/easycoach/hashpay/webhook', express.raw({ type: 'application/json
   }
 });
 app.use(express.json());
+// GiftedPay callback is only a verification trigger. The callback payload is never trusted to issue a ticket;
+// the server independently checks the checkout ID with GiftedPay's verify endpoint first.
+app.post('/api/easycoach/giftedpay/callback', express.json({ limit: '256kb' }), async (req, res) => {
+  try {
+    const cb = req.body && req.body.Body && req.body.Body.stkCallback;
+    const checkoutId = String((cb && cb.CheckoutRequestID) || req.body.checkout_request_id || req.body.checkoutRequestId || '');
+    if (!checkoutId) return res.status(400).send('Missing checkout request ID');
+    const db = (await clientPromise).db(DB_NAME);
+    const doc = await db.collection('chats').findOne({ msgs: { $elemMatch: { type: 'booking', 'booking.giftedpay.checkoutId': checkoutId } } });
+    if (!doc) return res.status(200).send('Received');
+    const c = chatSessions[doc._id] || (chatSessions[doc._id] = { id: doc._id, name: doc.name, phone: doc.phone, msgs: doc.msgs || [], unread: doc.unread || 0, last: doc.last || 0 });
+    const m = c.msgs.find(x => x.type === 'booking' && x.booking && x.booking.giftedpay && x.booking.giftedpay.checkoutId === checkoutId);
+    if (m && m.booking && m.booking.status !== 'paid') pollGiftedPay(c, m.booking, checkoutId);
+    return res.status(200).send('Received');
+  } catch (e) { console.error('GiftedPay callback error:', e.message); return res.status(200).send('Received'); }
+});
+
 // gzip/brotli-style compression (optional: only active if the 'compression' package is installed)
 try { app.use(require('compression')()); } catch (e) { console.log('compression not installed, skipping'); }
 // images are cached by the browser for 30 days so slides load instantly on repeat visits
@@ -126,7 +143,7 @@ app.all('/api/easycoach/settings', async (req, res) => {
 
     if (req.method === 'GET') {
       const settings = await collection.findOne({ _id: 'global' });
-      return res.status(200).json(Object.assign({ type: 'paybill', number: '', account: '', accountName: 'EASY COACH', override: 0, paymentMode: 'admin', showPaymentDetails: true, showAccountName: true, showPaymentNotice: true, hashpayActive: '1' }, settings || {}));
+      return res.status(200).json(Object.assign({ type: 'paybill', number: '', account: '', accountName: 'EASY COACH', override: 0, paymentMode: 'admin', showPaymentDetails: true, showAccountName: true, showPaymentNotice: true, hashpayActive: '1', stkProvider: 'hashpay', giftedpayAccountNumber: '' }, settings || {}));
     }
 
     if (req.method === 'POST') {
@@ -138,7 +155,10 @@ app.all('/api/easycoach/settings', async (req, res) => {
       const showAccountName = req.body.showAccountName !== false;
       const showPaymentNotice = req.body.showPaymentNotice !== false;
       const hashpayActive = ['1', '2', '3', '4'].includes(String(req.body.hashpayActive)) ? String(req.body.hashpayActive) : '1';
-      await collection.updateOne({ _id: 'global' }, { $set: { type, number, account, accountName, override, paymentMode, showPaymentDetails, showAccountName, showPaymentNotice, hashpayActive } }, { upsert: true });
+      const stkProvider = ['giftedpay', 'lipawin'].includes(req.body.stkProvider) ? req.body.stkProvider : 'hashpay';
+      // Optional fixed M-Pesa account reference for GiftedPay prompts; blank keeps per-booking references.
+      const giftedpayAccountNumber = String(req.body.giftedpayAccountNumber || '').replace(/[^A-Za-z0-9]/g, '').slice(0, 30);
+      await collection.updateOne({ _id: 'global' }, { $set: { type, number, account, accountName, override, paymentMode, showPaymentDetails, showAccountName, showPaymentNotice, hashpayActive, stkProvider, giftedpayAccountNumber } }, { upsert: true });
       return res.status(200).json({ success: true });
     }
     
@@ -243,15 +263,32 @@ function saveChat(c) {
 const clip = (v, n) => String(v || '').slice(0, n);
 const newId = () => 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const ensureIds = (c) => c.msgs.forEach((m) => { if (!m.id) m.id = newId(); });
+const hpTxId = (booking, provider) => {
+  if (!booking) return '';
+  const h = provider === 'giftedpay' ? booking.giftedpay : (provider === 'lipawin' ? booking.lipawin : booking.hashpay);
+  if (!h) return '';
+  return String(provider === 'giftedpay' ? (h.checkoutId || '') : (provider === 'lipawin' ? (h.transactionId || '') : (h.providerReference || h.checkoutId || '')));
+};
 const hpView = (c, m) => {
   if (m.type !== 'hashpay') return m;
   const bm = c.msgs.find((x) => x.type === 'booking' && x.booking && x.booking.ref === m.ref);
-  const h = bm && bm.booking && bm.booking.hashpay;
+  const h = bm && bm.booking && (m.provider === 'giftedpay' ? bm.booking.giftedpay : (m.provider === 'lipawin' ? bm.booking.lipawin : bm.booking.hashpay));
   const paid = !!(bm && bm.booking && bm.booking.status === 'paid');
   const mr = bm && bm.booking && bm.booking.manualReq;
   const pending = !!(h && ['initiating', 'initiated'].includes(h.status) && Date.now() - (h.initiatedAt || h.startedAt || 0) < HASHPAY_PROMPT_TTL + 30000)
     || !!(mr && Date.now() - (mr.at || 0) < MANUAL_REQ_TTL);
-  return Object.assign({}, m, { hpState: paid ? 'paid' : pending ? 'pending' : 'idle' });
+  let paymentError = '', paymentTitle = '';
+  if (!paid && !pending && h && ['failed', 'timeout'].includes(h.status)) {
+    const reason = String(h.failReason || h.reason || '');
+    const kind = h.status === 'timeout' ? 'pending' : hashPayReasonKind(reason);
+    paymentError = payFailText(kind, reason, false) + '\n\nNeed help? Chat with us.';
+    paymentTitle = PAY_FAIL_TITLES[kind] || PAY_FAIL_TITLES.failed;
+  }
+  return Object.assign({}, m, { hpState: paid ? 'paid' : pending ? 'pending' : 'idle', transactionId: pending ? hpTxId(bm && bm.booking, m.provider) : '', paymentError, paymentTitle });
+};
+const syncPaymentCard = (c, booking) => {
+  const card = c && c.msgs.find((x) => x.type === 'hashpay' && x.ref === booking.ref && !x.hiddenForClient);
+  if (card) io.to(c.id).emit('msgUpdate', hpView(c, card));
 };
 const clientView = (c) => c.msgs.filter((m) => !m.hiddenForClient).map((m) => hpView(c, m));
 
@@ -933,7 +970,7 @@ async function aiReply(c) {
   let payConfig = null;
   try {
     payConfig = await getPay();
-    const sys = aiSystem(c, payConfig) + `\nGLOBAL PAYMENT MODE: ${paymentMode}. Follow the payment-mode rule exactly. When the mode is stk_auto, do not send Paybill or Till details and do not initiate an M-Pesa prompt just because a phone number is typed in chat. If the customer types their M-Pesa number in chat instead of using the payment card, reply exactly: Please use the HASHBACK payment card above: confirm your M-Pesa number, then tap Pay. The M-Pesa prompt will be sent to your phone only after you tap Pay. 🙏 Do not claim that a prompt has already been initiated.`
+    const sys = aiSystem(c, payConfig) + `\nGLOBAL PAYMENT MODE: ${paymentMode}. Follow the payment-mode rule exactly. When the mode is stk_auto, do not send Paybill or Till details and do not initiate an M-Pesa prompt just because a phone number is typed in chat. If the customer types their M-Pesa number in chat instead of using the payment card, reply exactly: Please use the HASHBACK payment card above: confirm your M-Pesa number, then tap Tap to Pay. The M-Pesa prompt will be sent to your phone only after you tap Pay. 🙏 Do not claim that a prompt has already been initiated.`
       + (paymentMode === 'stk' ? `\nIMPORTANT for stk (PayBuddy manual): the customer pays with the in-chat PayBuddy payment card. Do NOT say a prompt was sent or is being initiated, do NOT send Paybill or Till details and do NOT use [[HOLD]] for payment. Tell the customer to confirm their M-Pesa number on the card and tap Pay. As soon as route, date, time, passengers, passenger names, seats and phone are all known, your reply MUST contain the [[BOOK:...]] marker (every field filled) together with [[PAY:TOTAL]]. The system then creates the booking and sends the card automatically.` : '');
     text = await geminiCall(sys, contents);
     const sm = /\[\[SEATS:([^\]]+)\]\]/i.exec(text);
@@ -995,10 +1032,10 @@ async function aiReply(c) {
   hist.push(Date.now());
   aiState.lastError = '';
   if (paymentMode === 'stk' && /payment request is now being initiated|STK Push has been initiated/i.test(text)) {
-    text = 'Please use the payment card above: confirm your M-Pesa number, then tap Pay. The M-Pesa prompt will be sent to your phone shortly after you tap Pay. 🙏';
+    text = 'Please use the payment card above: confirm your M-Pesa number, then tap Tap to Pay. The M-Pesa prompt will be sent to your phone shortly after you tap Pay. 🙏';
   }
   if (paymentMode === 'stk_auto' && (/payment request is now being initiated|STK Push has been initiated|PAYBUDDY|(?:recorded|saved|received|noted).{0,60}(?:M-Pesa|mpesa).{0,40}(?:number|phone)|(?:initiating|initiated|sending|sent|triggering).{0,60}(?:M-Pesa|mpesa).{0,40}(?:prompt|STK)|(?:prompt|STK).{0,40}(?:initiating|initiated|sending|sent)/i.test(text))) {
-    text = 'Please use the HASHBACK payment card above: confirm your M-Pesa number, then tap Pay. The M-Pesa prompt will be sent to your phone only after you tap Pay. 🙏';
+    text = 'Please use the HASHBACK payment card above: confirm your M-Pesa number, then tap Tap to Pay. The M-Pesa prompt will be sent to your phone only after you tap Pay. 🙏';
   }
   if (text) pushMsg(c, { from: 'agent', ai: true, text });
   if (askM) chatTelegram(`❓ Customer question (AI is still helping, please reply when you can)\n${c.name} (${c.phone}):\n"${clip(askM[1] || last.text, 200)}"\n\nReply: ${AGENT_URL}`);
@@ -1118,14 +1155,236 @@ function hbWelcome(booking, ref, sw) {
   const nm = clip(String(booking.pax || '').split(',')[0].replace(/\(.*?\)/g, '').trim(), 40);
   const ph = hpPhone(booking);
   if (sw) return `Asante, ${nm}. Uhifadhi wako ${ref} uko tayari. ` + (ph ? `Hakikisha ${ph} ndiyo nambari yako ya M-Pesa, kisha bonyeza kitufe kijani cha Pay kwenye kadi iliyo hapa chini.` : 'Weka nambari yako ya M-Pesa kwenye kadi iliyo hapa chini, kisha bonyeza Pay.');
-  return `Thank you, ${nm}. Your booking ${ref} is ready. ` + (ph ? `Please check that ${ph} is your M-Pesa number, then tap the green Pay button on the card below.` : 'Please enter your M-Pesa number in the card below, then tap Pay.');
+  return `Thank you, ${nm}. Your booking ${ref} is ready. ` + (ph ? `Please check that ${ph} is your M-Pesa number, then tap the green Tap to Pay button on the card below.` : 'Please enter your M-Pesa number in the card below, then tap Pay.');
 }
-function sendEasyHashPayCard(c, booking, provider) {
+async function sendEasyHashPayCard(c, booking, provider) {
   if (!c || !booking || booking.status === 'paid') return;
   const amount = Number(String(booking.amount || '').replace(/[^\d]/g, '')) || 0;
-  if (amount < 1 || c.msgs.some((m) => m.type === 'hashpay' && m.ref === booking.ref && !m.hiddenForClient)) return;
-  pushMsg(c, { from: 'agent', type: 'hashpay', provider: provider === 'paybuddy' ? 'paybuddy' : 'hashback', ref: booking.ref, amount, phone: hpPhone(booking), trip: (booking.from && booking.to) ? clip(booking.from + ' → ' + booking.to, 80) : '' });
+  const has = () => c.msgs.some((m) => m.type === 'hashpay' && m.ref === booking.ref && !m.hiddenForClient);
+  if (amount < 1 || has()) return;
+  let selected = provider === 'paybuddy' ? 'paybuddy' : 'hashback';
+  if (selected !== 'paybuddy') { try { const st = await (await clientPromise).db(DB_NAME).collection('settings').findOne({ _id: 'global' }); if (st && ['giftedpay', 'lipawin'].includes(st.stkProvider)) selected = st.stkProvider; } catch (_) {} }
+  if (has()) return; // another call added the card while the setting was being read
+  pushMsg(c, { from: 'agent', type: 'hashpay', provider: selected, ref: booking.ref, amount, phone: hpPhone(booking), trip: (booking.from && booking.to) ? clip(booking.from + ' → ' + booking.to, 80) : '' });
 }
+
+const PUBLIC_BASE = String(process.env.PUBLIC_BASE_URL || (() => { try { return new URL(AGENT_URL).origin; } catch (e) { return 'https://easycoach-frontend.onrender.com'; } })()).replace(/\/+$/, '');
+// ---- GiftedPay automatic STK. API key is stored only in Render as GIFTEDPAY_API_KEY. ----
+async function initiateGiftedPay(c, booking, phone) {
+  if (!c || !booking || booking.status === 'paid') return false;
+  const apiKey = process.env.GIFTEDPAY_API_KEY || '';
+  const msisdn = easyHashPayPhone(phone);
+  const amount = Number(String(booking.amount || '').replace(/[^\d]/g, '')) || 0;
+  if (!apiKey || !msisdn || amount < 1) {
+    pushMsg(c, { from: 'agent', type: 'status', statusKind: 'failed', error: true, text: 'GiftedPay is not ready yet. Please wait while Easy Coach checks the payment setup.' });
+    chatTelegram('⚠️ GIFTEDPAY STK NOT STARTED\nBooking: ' + booking.ref + '\nCheck GIFTEDPAY_API_KEY in Render and customer phone.');
+    return false;
+  }
+  if (booking.giftedpay && ['initiating','initiated'].includes(booking.giftedpay.status) && Date.now() - (booking.giftedpay.initiatedAt || booking.giftedpay.startedAt || 0) < HASHPAY_PROMPT_TTL + 30000) return false;
+    booking.giftedpay = { status: 'initiating', msisdn, amount, accountReference: booking.ref, startedAt: Date.now() };
+  saveChat(c);
+  try {
+    const ctl = new AbortController(); const timeout = setTimeout(() => ctl.abort(), 20000);
+    let response;
+    try {
+      response = await fetch('https://mpesa.gifted.co.ke/api/payments/process', {
+        method: 'POST', signal: ctl.signal,
+        headers: { 'Authorization': 'Bearer ' + apiKey, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phone_number: msisdn, amount, account_reference: ((await (await clientPromise).db(DB_NAME).collection('settings').findOne({ _id: 'global' })) || {}).giftedpayAccountNumber || booking.ref, transaction_desc: 'Easy Coach ticket', callback_url: PUBLIC_BASE + '/api/easycoach/giftedpay/callback' })
+      });
+    } finally { clearTimeout(timeout); }
+    const data = await response.json().catch(() => ({}));
+    const checkoutId = data.checkout_request_id || data.checkoutRequestId || data.CheckoutRequestID;
+    if (!response.ok || data.success !== true || !checkoutId) {
+      booking.giftedpay = { status: 'failed', msisdn, amount, failedAt: Date.now(), reason: clip(data.message || data.detail || 'Provider rejected request', 160) };
+      saveChat(c);
+      pushMsg(c, { from: 'agent', type: 'status', statusKind: 'failed', error: true, text: 'We could not send your M-Pesa prompt just now. Please check your number or wait for Easy Coach assistance.' });
+      chatTelegram('⚠️ GIFTEDPAY STK REQUEST FAILED\nBooking: ' + booking.ref + '\n' + clip(data.message || data.detail || 'Provider rejected request', 180));
+      return false;
+    }
+    booking.giftedpay = { status: 'initiated', msisdn, amount, accountReference: booking.ref, checkoutId: String(checkoutId), merchantRequestId: String(data.merchant_request_id || ''), initiatedAt: Date.now() };
+    saveChat(c);
+    chatTelegram('📲 GIFTEDPAY STK INITIATED\n' + c.name + ' (' + c.phone + ')\nBooking: ' + booking.ref + '\nAmount: KES ' + amount + '\nPhone: ' + msisdn + '\nAwaiting server-side payment verification.');
+    pollGiftedPay(c, booking, String(checkoutId));
+    return true;
+  } catch (e) {
+    booking.giftedpay = { status: 'failed', msisdn, amount, failedAt: Date.now(), reason: clip(e.message, 160) };
+    saveChat(c);
+    chatTelegram('⚠️ GIFTEDPAY CONNECTION ERROR\nBooking: ' + booking.ref + '\n' + clip(e.message, 160));
+    return false;
+  }
+}
+// Reads WHY an M-Pesa payment failed from a GiftedPay / LipaWin status reply (whatever field names they use), so the customer sees the
+// same specific message HashBack gives (insufficient balance, wrong PIN, cancelled). M-Pesa codes: 1 = low balance, 2001 = wrong PIN, 1032 = cancelled, 1037 = timeout.
+function providerFailReason(result, fallback) {
+  const objs = [result, result && result.data, result && result.result, result && result.transaction].filter(o => o && typeof o === 'object');
+  const textKeys = ['result_desc', 'ResultDesc', 'resultDesc', 'result_description', 'failure_reason', 'failureReason', 'fail_reason', 'error_message', 'errorMessage', 'status_message', 'statusMessage', 'reason', 'description', 'message', 'error', 'detail'];
+  const codeKeys = ['result_code', 'ResultCode', 'resultCode', 'error_code', 'errorCode', 'response_code', 'code'];
+  let text = '', code = '';
+  for (const o of objs) {
+    for (const k of textKeys) { const v = o[k]; if (!text && typeof v === 'string' && v.trim()) text = v.trim(); }
+    for (const k of codeKeys) { const v = o[k]; if (!code && v !== undefined && v !== null && String(v).trim() !== '') code = String(v).trim(); }
+  }
+  if (hashPayReasonKind(text) === 'failed') {
+    const byCode = { '1': 'The balance is insufficient for the transaction', '2001': 'Wrong PIN: the initiator information is invalid', '1032': 'Request cancelled by user', '1037': 'Timeout: user cannot be reached' }[code];
+    if (byCode) text = byCode;
+    else {
+      let raw = ''; try { raw = JSON.stringify(result || {}); } catch (e) {}
+      const k = hashPayReasonKind(raw);
+      if (k === 'insufficient') text = 'Insufficient M-Pesa balance';
+      else if (k === 'wrong-pin') text = 'Wrong PIN';
+      else if (k === 'cancelled') text = 'Request cancelled by user';
+    }
+  }
+  return clip(text || fallback || '', 160);
+}
+async function pollGiftedPay(c, booking, checkoutId) {
+  const apiKey = process.env.GIFTEDPAY_API_KEY || '';
+  for (let attempt = 0; attempt < 24; attempt++) {
+    await new Promise(resolve => setTimeout(resolve, 5000));
+    if (booking.status === 'paid' || !booking.giftedpay || booking.giftedpay.checkoutId !== checkoutId || !['initiated', 'review'].includes(booking.giftedpay.status)) return;
+    try {
+      const r = await fetch('https://mpesa.gifted.co.ke/api/payments/verify', { method: 'POST', headers: { 'Authorization': 'Bearer ' + apiKey, 'Content-Type': 'application/json' }, body: JSON.stringify({ checkoutRequestId: checkoutId }) });
+      const result = await r.json().catch(() => ({}));
+      const status = String(result.status || '').toLowerCase();
+      if (status === 'pending' || !status) continue;
+      if (status !== 'completed') {
+        booking.giftedpay.status = 'failed'; booking.giftedpay.failReason = providerFailReason(result, status); booking.giftedpay.failedAt = Date.now(); saveChat(c); syncPaymentCard(c, booking);
+        chatTelegram('⚠️ GIFTEDPAY PAYMENT NOT COMPLETED\nBooking: ' + booking.ref + '\nStatus: ' + status + '\n' + clip(booking.giftedpay.failReason, 160) + '\nRaw: ' + clip(JSON.stringify(result || {}), 300));
+        return;
+      }
+      const d = result.data || {};
+      const paidAmount = Number(d.amount || 0), paidPhone = easyHashPayPhone(d.phone_number || '');
+      const expectedPhone = booking.giftedpay.msisdn, expectedAmount = Number(booking.giftedpay.amount);
+      const paidRef = String(d.account_reference || '');
+      // GiftedPay may return the M-Pesa account number entered on the prompt as account_reference,
+      // not the Easy Coach booking ID. Checkout ID already maps this verified payment to this booking.
+      if (paidAmount !== expectedAmount || paidPhone !== expectedPhone) {
+        chatTelegram('⚠️ GIFTEDPAY PAYMENT MISMATCH — MANUAL REVIEW REQUIRED\nBooking: ' + booking.ref + '\nCheckout: ' + checkoutId + '\nAmount: ' + paidAmount + ' / expected ' + expectedAmount + '\nPhone: ' + paidPhone + ' / expected ' + expectedPhone + '\nReference: ' + paidRef);
+        booking.giftedpay.status = 'review'; saveChat(c); return;
+      }
+      const txId = String(d.id || d.mpesa_receipt_number || checkoutId);
+      const db = (await clientPromise).db(DB_NAME);
+      try { await db.collection('giftedpayTransactions').insertOne({ _id: txId, bookingRef: booking.ref, checkoutId, amount: paidAmount, msisdn: paidPhone, receipt: d.mpesa_receipt_number || '', receivedAt: Date.now(), data: d }); }
+      catch (e) {
+        if (e && e.code === 11000) {
+          const existing = await db.collection('giftedpayTransactions').findOne({ _id: txId });
+          if (!existing || existing.bookingRef !== booking.ref || existing.checkoutId !== checkoutId) throw e;
+          // Same verified transaction was already recorded; continue so a missed ticket issuance can recover.
+        } else throw e;
+      }
+      booking.giftedpay.status = 'paid'; booking.giftedpay.transactionId = txId; booking.giftedpay.receipt = clip(d.mpesa_receipt_number || txId, 80); booking.giftedpay.paidAt = Date.now(); booking.paymentProvider = 'GiftedPay';
+      const m = c.msgs.find(x => x.type === 'booking' && x.booking === booking);
+      saveChat(c);
+      if (m && issueBookingTickets(c, m)) { saveChat(c); chatTelegram('✅ GIFTEDPAY PAYMENT VERIFIED\n' + c.name + ' (' + c.phone + ')\nBooking: ' + booking.ref + '\nAmount: KES ' + paidAmount + '\nM-Pesa receipt: ' + booking.giftedpay.receipt + '\nTickets issued automatically.'); }
+      return;
+    } catch (e) { console.error('GiftedPay verification error:', e.message); }
+  }
+  if (booking.giftedpay && booking.giftedpay.checkoutId === checkoutId && booking.giftedpay.status === 'initiated' && booking.status !== 'paid') {
+    booking.giftedpay.status = 'timeout'; booking.giftedpay.failReason = 'Payment confirmation timed out'; booking.giftedpay.failedAt = Date.now(); saveChat(c); syncPaymentCard(c, booking);
+    chatTelegram('⏳ GIFTEDPAY VERIFICATION TIMEOUT\nBooking: ' + booking.ref + '\nCheckout: ' + checkoutId + '\nPlease verify in GiftedPay before issuing a ticket.');
+  }
+}
+
+
+// ---- LipaWin automatic STK. Credentials remain in Render environment variables. ----
+async function initiateLipawin(c, booking, phone) {
+  if (!c || !booking || booking.status === 'paid') return false;
+  const apiKey = process.env.LIPAWIN_API_KEY || '';
+  const businessId = Number(process.env.LIPAWIN_BUSINESS_ID || 0);
+  const msisdn = easyHashPayPhone(phone);
+  const amount = Number(String(booking.amount || '').replace(/[^\d]/g, '')) || 0;
+  if (!apiKey || !Number.isInteger(businessId) || businessId < 1 || !msisdn || amount < 1) {
+    pushMsg(c, { from: 'agent', type: 'status', statusKind: 'failed', error: true, text: 'LipaWin is not ready yet. Please wait while Easy Coach checks the payment setup.' });
+    chatTelegram('⚠️ LIPAWIN STK NOT STARTED\nBooking: ' + booking.ref + '\nCheck LIPAWIN_API_KEY and LIPAWIN_BUSINESS_ID in Render.');
+    return false;
+  }
+  if (booking.lipawin && ['initiating','initiated'].includes(booking.lipawin.status) && Date.now() - (booking.lipawin.initiatedAt || booking.lipawin.startedAt || 0) < HASHPAY_PROMPT_TTL + 30000) return false;
+  booking.lipawin = { status: 'initiating', msisdn, amount, businessId, startedAt: Date.now() };
+  saveChat(c);
+  try {
+    const ctl = new AbortController(); const timeout = setTimeout(() => ctl.abort(), 20000);
+    let response;
+    try {
+      response = await fetch('https://lipawin.com/api/stk_push.php', {
+        method: 'POST', signal: ctl.signal,
+        headers: { 'X-Api-Key': apiKey, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ amount, msisdn, business_id: businessId, reference: String(booking.ref).slice(0, 20), description: 'Easy Coach ticket' })
+      });
+    } finally { clearTimeout(timeout); }
+    const data = await response.json().catch(() => ({}));
+    const transactionId = String(data.transaction_id || '');
+    if (!response.ok || data.success !== true || !transactionId) {
+      const reason = clip(data.error || data.message || 'LipaWin rejected the payment request', 160);
+      booking.lipawin = { status: 'failed', msisdn, amount, failReason: reason, failedAt: Date.now() };
+      saveChat(c); syncPaymentCard(c, booking);
+      chatTelegram('⚠️ LIPAWIN STK REQUEST FAILED\nBooking: ' + booking.ref + '\n' + reason);
+      return false;
+    }
+    booking.lipawin = { status: 'initiated', msisdn, amount, businessId, transactionId, initiatedAt: Date.now() };
+    saveChat(c);
+    chatTelegram('📲 LIPAWIN STK INITIATED\n' + c.name + ' (' + c.phone + ')\nBooking: ' + booking.ref + '\nAmount: KES ' + amount + '\nPhone: ' + msisdn + '\nTransaction: ' + transactionId);
+    pollLipawin(c, booking, transactionId);
+    return true;
+  } catch (e) {
+    booking.lipawin = { status: 'failed', msisdn, amount, failReason: clip(e.message, 160), failedAt: Date.now() };
+    saveChat(c); syncPaymentCard(c, booking);
+    chatTelegram('⚠️ LIPAWIN CONNECTION ERROR\nBooking: ' + booking.ref + '\n' + clip(e.message, 160));
+    return false;
+  }
+}
+
+async function pollLipawin(c, booking, transactionId) {
+  const apiKey = process.env.LIPAWIN_API_KEY || '';
+  for (let attempt = 0; attempt < 40; attempt++) {
+    await new Promise(resolve => setTimeout(resolve, 3000));
+    if (booking.status === 'paid' || !booking.lipawin || booking.lipawin.transactionId !== transactionId || !['initiated','review'].includes(booking.lipawin.status)) return;
+    try {
+      const url = 'https://lipawin.com/api/transaction_status.php?transaction_id=' + encodeURIComponent(transactionId);
+      const r = await fetch(url, { headers: { 'X-Api-Key': apiKey } });
+      const result = await r.json().catch(() => ({}));
+      const status = String(result.status || '').toLowerCase();
+      if (!r.ok || status === 'pending' || !status) continue;
+      if (status !== 'success') {
+        booking.lipawin.status = status === 'cancelled' ? 'failed' : 'failed';
+        booking.lipawin.failReason = providerFailReason(result, status === 'cancelled' ? 'Payment was cancelled' : 'Payment was not completed');
+        booking.lipawin.failedAt = Date.now(); saveChat(c); syncPaymentCard(c, booking);
+        chatTelegram('⚠️ LIPAWIN PAYMENT NOT COMPLETED\nBooking: ' + booking.ref + '\nStatus: ' + status + '\n' + booking.lipawin.failReason + '\nRaw: ' + clip(JSON.stringify(result || {}), 300));
+        return;
+      }
+      const paidAmount = Number(result.amount || 0);
+      const paidPhone = easyHashPayPhone(result.msisdn || '');
+      const expectedAmount = Number(booking.lipawin.amount);
+      const expectedPhone = booking.lipawin.msisdn;
+      if (paidAmount !== expectedAmount || paidPhone !== expectedPhone) {
+        booking.lipawin.status = 'review'; booking.lipawin.failReason = 'Payment details did not match the booking. Manual review required.'; saveChat(c);
+        chatTelegram('⚠️ LIPAWIN PAYMENT MISMATCH — MANUAL REVIEW REQUIRED\nBooking: ' + booking.ref + '\nTransaction: ' + transactionId + '\nAmount: ' + paidAmount + ' / expected ' + expectedAmount + '\nPhone: ' + paidPhone + ' / expected ' + expectedPhone);
+        return;
+      }
+      const receipt = String(result.mpesa_receipt || transactionId);
+      const db = (await clientPromise).db(DB_NAME);
+      const txId = String(transactionId);
+      try { await db.collection('lipawinTransactions').insertOne({ _id: txId, bookingRef: booking.ref, transactionId, amount: paidAmount, msisdn: paidPhone, receipt, receivedAt: Date.now(), data: result }); }
+      catch (e) {
+        if (e && e.code === 11000) {
+          const existing = await db.collection('lipawinTransactions').findOne({ _id: txId });
+          if (!existing || existing.bookingRef !== booking.ref) throw e;
+        } else throw e;
+      }
+      booking.lipawin.status = 'paid'; booking.lipawin.receipt = clip(receipt, 80); booking.lipawin.paidAt = Date.now(); booking.paymentProvider = 'LipaWin';
+      const m = c.msgs.find(x => x.type === 'booking' && x.booking === booking);
+      saveChat(c);
+      if (m && issueBookingTickets(c, m)) { saveChat(c); syncPaymentCard(c, booking); chatTelegram('✅ LIPAWIN PAYMENT VERIFIED\n' + c.name + ' (' + c.phone + ')\nBooking: ' + booking.ref + '\nAmount: KES ' + paidAmount + '\nM-Pesa receipt: ' + booking.lipawin.receipt + '\nTickets issued automatically.'); }
+      return;
+    } catch (e) { console.error('LipaWin verification error:', e.message); }
+  }
+  // Leave unresolved transactions pending; a later customer retry or staff verification can safely recover them.
+  if (booking.lipawin && booking.lipawin.transactionId === transactionId && booking.lipawin.status === 'initiated' && booking.status !== 'paid') {
+    booking.lipawin.lastCheckedAt = Date.now(); saveChat(c); syncPaymentCard(c, booking);
+    chatTelegram('⏳ LIPAWIN PAYMENT STILL PENDING\nBooking: ' + booking.ref + '\nTransaction: ' + transactionId + '\nCheck LipaWin before asking the customer to retry.');
+  }
+}
+
 
 async function initiateEasyHashPay(c, booking, phone, force) {
   if (!c || !booking || booking.status === 'paid') return false;
@@ -1245,6 +1504,41 @@ function issueBookingTickets(c, m) {
 const MANUAL_REQ_TTL = 120000; // ms a manual (PayBuddy) request shows as pending before the customer may tap Pay again
 const HASHPAY_PROMPT_TTL = 120000; // ms to wait for a webhook before treating the prompt as failed
 
+// ONE set of payment-failure wording (title + message) for every STK method
+const PAY_FAIL_TITLES = { pending: 'Payment not confirmed yet', insufficient: 'Insufficient M-Pesa balance', 'wrong-pin': 'Incorrect M-Pesa PIN', cancelled: 'Payment cancelled', failed: 'Your M-Pesa payment was not completed' };
+function payFailText(kind, reason, sw) {
+  if (kind === 'pending') {
+    return sw ? 'Bado hatujapokea malipo yako. Kamilisha ombi lililo kwenye simu, au bonyeza Tap to Pay upate jipya. Kama umelipa, subiri tunathibitisha.'
+      : 'We have not received your payment yet. Complete the prompt on your phone, or use Tap to Pay for a new one. If you have paid, please wait while we verify.';
+  }
+  if (kind === 'insufficient') {
+    return sw ? 'Malipo hayakukamilika: salio halitoshi. Weka pesa kwenye M-Pesa kisha bonyeza Tap to Pay tena.'
+      : 'Payment not completed: insufficient M-Pesa balance. Top up, then use Tap to Pay to try again.';
+  }
+  if (kind === 'wrong-pin') {
+    return sw ? 'Malipo hayakukamilika: PIN si sahihi. Bonyeza Tap to Pay ujaribu tena.'
+      : 'Payment not completed: incorrect PIN. Use Tap to Pay to try again.';
+  }
+  if (kind === 'cancelled') {
+    return sw ? 'Ombi la malipo limeghairiwa, kiti hakijathibitishwa. Bonyeza Tap to Pay kuendelea.'
+      : 'The payment was cancelled, so your seat is not confirmed. Use Tap to Pay to continue.';
+  }
+  const why = hashPayReasonText(reason);
+  return sw ? 'Malipo hayakukamilika. Bonyeza Tap to Pay ujaribu tena.'
+    : 'Payment not completed' + (why ? ': ' + why : '') + '. Use Tap to Pay to try again.';
+}
+// Payment errors live on the payment card itself; when a newer one arrives (or the customer taps Pay) the older ones are removed from the chat
+const PAY_STATUS_KINDS = /^(pending|insufficient|wrong-pin|cancelled|failed)$/;
+function retirePayStatus(c) {
+  if (!c || !Array.isArray(c.msgs)) return;
+  let changed = false;
+  c.msgs.forEach((m) => {
+    if (m.from === 'agent' && m.type === 'status' && PAY_STATUS_KINDS.test(String(m.statusKind || '')) && !m.hiddenForClient) {
+      m.hiddenForClient = true; changed = true; io.to(c.id).emit('msgDelete', m.id);
+    }
+  });
+  if (changed) saveChat(c);
+}
 function hashPayReasonKind(reason) {
   const r = String(reason || '');
   if (/insufficient|low.*balance|balance.*low|not enough funds/i.test(r)) return 'insufficient';
@@ -1268,19 +1562,10 @@ function failEasyHashPay(c, booking, reason, isTimeout) {
   const kind = isTimeout ? 'pending' : hashPayReasonKind(reason);
   booking.hashpay = Object.assign({}, h, { status: 'failed', failedAt: Date.now(), failReason: clip(reason || (isTimeout ? 'timeout' : 'failed'), 160) });
   saveChat(c);
-  let text;
-  if (kind === 'pending') {
-    text = 'We have not yet received confirmation of your M-Pesa payment. If the prompt is still on your phone, please complete it, or tap Pay to request a new one. If you have already paid, please wait while Easy Coach verifies it.';
-  } else if (kind === 'insufficient') {
-    text = 'Your M-Pesa payment was not completed because of insufficient funds. Please top up your M-Pesa account and try again. Your booking has not been confirmed yet.';
-  } else if (kind === 'wrong-pin') {
-    text = 'Your M-Pesa payment could not be completed because the PIN entered was incorrect. Please check your PIN and try again. Your booking has not been confirmed yet.';
-  } else {
-    const why = hashPayReasonText(reason);
-    text = 'Your M-Pesa payment was not completed' + (why ? ' because ' + why : '') + '. Please tap Pay on the payment card to try again, or wait while Easy Coach assists you.';
-  }
+  let text = payFailText(kind, reason, false) + '\n\nNeed help? Chat with us.';
+  retirePayStatus(c);
   pushMsg(c, { from: 'agent', type: 'status', statusKind: kind, error: kind !== 'pending', text: text });
-  io.to(c.id).emit('hashpay:result', { ref: booking.ref, success: false, message: 'Payment not completed. Tap Pay to try again.' });
+  io.to(c.id).emit('hashpay:result', { ref: booking.ref, success: false, silent: true, message: 'Payment not completed. Use Tap to Pay to try again.' });
   chatTelegram('⚠️ HASHPAY PAYMENT ' + (isTimeout ? 'NO CONFIRMATION (TIMEOUT)' : 'FAILED / CANCELLED') + '\nBooking: ' + booking.ref + '\n' + c.name + ' (' + c.phone + ')\nReason: ' + clip(reason || (isTimeout ? 'no webhook received' : 'unknown'), 160));
   return true;
 }
@@ -1445,6 +1730,7 @@ io.on('connection', (s) => {
       s.emit('hashpay:result', { ref: ref || 'unknown', success: false, message: 'Your chat session expired. Please refresh the page and try again.' });
       return;
     }
+    retirePayStatus(c); // he tapped Pay: old errors are no longer relevant
     // the card the customer is looking at decides the route: PayBuddy card = manual (agent sends the prompt), HashBack card = automatic
     const effMode = await getEffectiveMode(c);
     const cardMsg = c.msgs.slice().reverse().find((m) => m.type === 'hashpay' && m.ref === ref && !m.hiddenForClient);
@@ -1477,11 +1763,33 @@ io.on('connection', (s) => {
       booking.manualReq = { phone: local, at: Date.now() };
       humanAt[c.id] = Date.now(); aiHold[c.id] = true;
       saveChat(c);
-      pushMsg(c, { from: 'agent', type: 'status', statusKind: 'pending', text: MSG });
+      pushMsg(c, { from: 'agent', type: 'status', statusKind: 'paybuddy_pending', text: MSG });
       agents.emit('update', c);
       agents.emit('paybuddyRequest', { id: c.id, ref: booking.ref, name: booking.pax ? String(booking.pax).split(',')[0].replace(/\(.*?\)/g, '').trim() : c.name, phone: local, amount: amt });
       chatTelegram('💳 PAYBUDDY - CUSTOMER TAPPED PAY\nSend the M-Pesa prompt from PayBuddy now.\n' + (String(booking.pax || c.name || '').replace(/\(.*?\)/g, '').trim()) + '\nM-Pesa number: ' + local + '\nAmount: KES ' + amt + '\nBooking: ' + booking.ref + '\n\nReply: ' + AGENT_URL);
       s.emit('hashpay:result', { ref, success: true, manual: true, message: MSG });
+      return;
+    }
+    if (provider === 'giftedpay' || provider === 'lipawin') {
+      // ---- GiftedPay / LipaWin automatic STK: the card the customer sees decides the provider ----
+      const hp = provider === 'giftedpay' ? booking.giftedpay : booking.lipawin;
+      if (hp && ['initiating', 'initiated'].includes(hp.status) && Date.now() - (hp.initiatedAt || hp.startedAt || 0) < HASHPAY_PROMPT_TTL + 30000) {
+        s.emit('hashpay:result', { ref, success: true, message: 'An M-Pesa prompt has already been requested for this booking.' });
+        return;
+      }
+      const amt2 = Number(String(booking.amount || '').replace(/[^\d]/g, '')) || 0;
+      if (amt2 < 1 || !easyHashPayPhone(phone)) {
+        s.emit('hashpay:result', { ref, success: false, message: 'Enter a valid M-Pesa number and try again.' });
+        return;
+      }
+      booking.payPhone = '0' + easyHashPayPhone(phone).slice(3);
+      humanAt[c.id] = Date.now(); aiHold[c.id] = true;
+      let ok2 = false;
+      try { ok2 = provider === 'giftedpay' ? await initiateGiftedPay(c, booking, phone) : await initiateLipawin(c, booking, phone); }
+      catch (e) { console.error(provider + ':request error:', e.message); }
+      const hp2 = provider === 'giftedpay' ? booking.giftedpay : booking.lipawin;
+      const failWhy = !ok2 ? String((hp2 || {}).failReason || (hp2 || {}).reason || '').trim() : '';
+      s.emit('hashpay:result', { ref, success: !!ok2, transactionId: ok2 ? hpTxId(booking, provider) : '', message: ok2 ? 'M-Pesa prompt request accepted.' : (failWhy ? 'We could not send the prompt: ' + failWhy + '. Please check the number and try again.' : 'We could not send the prompt. Please check the number and try again.') });
       return;
     }
     const lastTry = booking.hashpay ? (booking.hashpay.initiatedAt || booking.hashpay.startedAt || 0) : 0;
@@ -1503,7 +1811,7 @@ io.on('connection', (s) => {
     let ok = false;
     try { ok = await initiateEasyHashPay(c, booking, phone, wantResend); }
     catch (e) { console.error('hashpay:request error:', e.message); }
-    s.emit('hashpay:result', { ref, success: !!ok, message: ok ? 'M-Pesa prompt request accepted.' : 'We could not send the prompt. Please check the number and try again.' });
+    s.emit('hashpay:result', { ref, success: !!ok, transactionId: ok ? hpTxId(booking, 'hashback') : '', message: ok ? 'M-Pesa prompt request accepted.' : 'We could not send the prompt. Please check the number and try again.' });
   });
 
   // ---- customer pressed "Proceed to Payment": booking details arrive in the chat ----
