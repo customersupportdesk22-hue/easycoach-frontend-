@@ -567,16 +567,11 @@ if (typeof module !== 'undefined') module.exports = QRM;
     var rs = document.createElement('div'); rs.className = 'enc-resend'; rs.setAttribute('data-hp-ref', String(m.ref || ''));
     rs.style.cssText = 'display:none;margin-top:10px;font:12px/1.5 Arial,sans-serif;color:#475569'; body.appendChild(rs);
     if (m.hpState === 'pending' && prov === 'hashback') showResend(rs, String(m.ref || ''), input, 0);
-    var note = document.createElement('div'); note.textContent = 'Payments are processed securely by ' + pname + '. Check your M-Pesa balance first, and never share your PIN with anyone.';
-    note.style.cssText = 'margin-top:10px;font:11px/1.45 Arial,sans-serif;color:#64748b'; body.appendChild(note);
-    var tkn = document.createElement('div'); tkn.setAttribute('data-tkn', '1');
-    tkn.style.cssText = 'display:block;margin-top:14px;padding:12px 14px;background:#eef6ff;border:1px solid #bcd7f5;border-left:5px solid #1b7fd4;border-radius:8px;font:14px/1.5 Arial,sans-serif;color:#1e293b';
-    var tkh = document.createElement('div'); tkh.textContent = 'BOOKING TICKET SENT BY SMS'; tkh.style.cssText = 'font:bold 15px Arial,sans-serif;color:#1b7fd4;margin-bottom:4px';
-    var tkp = document.createElement('div');
-    function smsPhone() { var v = String(input.value || '').replace(/\D/g, '').replace(/^254/, '0'); return v || 'your phone'; }
-    function paintSms() { tkp.textContent = 'After successful payment, your booking ticket will be sent by SMS to ' + smsPhone() + '.'; }
-    paintSms(); input.addEventListener('input', paintSms);
-    tkn.appendChild(tkh); tkn.appendChild(tkp); body.appendChild(tkn);
+    // one short line (same as ENA Coach) instead of a long security note plus a big SMS box, so the whole card fits on a phone screen
+    var note = document.createElement('div');
+    note.textContent = '\uD83D\uDD12 Secure payment via ' + pname + ' \u00B7 Ticket sent by SMS after payment';
+    note.className = 'enc-hp-note';
+    note.style.cssText = 'margin-top:12px;font:11px/1.45 Arial,sans-serif;color:#64748b;text-align:center'; body.appendChild(note);
     d.appendChild(body);
     // saved error (card rebuilt after a failed payment): added only now that the Pay button is in the card, so it lands BELOW the button
     if (m.paymentError && m.hpState !== 'paid' && m.hpState !== 'pending') setPayError(d, m.paymentError, m.paymentTitle ? { title: m.paymentTitle } : null);
