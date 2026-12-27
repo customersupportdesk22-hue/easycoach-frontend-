@@ -1442,28 +1442,102 @@ async function initiateEasyHashPay(c, booking, phone, force) {
   }
 }
 
-// ---- SMS tickets (Africa's Talking). Set AT_USERNAME and AT_API_KEY (and optionally AT_SENDER_ID) in your environment to turn this on ----
-const SMS_ON = !!(process.env.AT_USERNAME && process.env.AT_API_KEY);
-async function sendSms(phone, text) {
-  if (!SMS_ON) return { ok: false, reason: 'not configured' };
-  const msisdn = easyHashPayPhone(phone);
-  if (!msisdn) return { ok: false, reason: 'invalid phone' };
-  const sandbox = process.env.AT_USERNAME === 'sandbox';
-  const url = sandbox ? 'https://api.sandbox.africastalking.com/version1/messaging' : 'https://api.africastalking.com/version1/messaging';
-  const body = new URLSearchParams({ username: process.env.AT_USERNAME, to: '+' + msisdn, message: text });
-  if (process.env.AT_SENDER_ID) body.set('from', process.env.AT_SENDER_ID);
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 15000);
+// ---- SMS tickets: selectable HashBack, Texin, or legacy Africa's Talking ----
+const SMS_ON = !!(process.env.HASHBACK_API_KEY || process.env.HASHPAY_API_KEY || process.env.TEXIN_API_KEY || (process.env.AT_USERNAME && process.env.AT_API_KEY));
+async function getSmsProvider() {
   try {
-    const r = await fetch(url, { method: 'POST', signal: controller.signal, headers: { apiKey: process.env.AT_API_KEY, Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' }, body });
-    const d = await r.json().catch(() => ({}));
-    const rec = d && d.SMSMessageData && d.SMSMessageData.Recipients && d.SMSMessageData.Recipients[0];
-    const ok = r.ok && rec && /success/i.test(String(rec.status || ''));
-    return ok ? { ok: true } : { ok: false, reason: clip((rec && rec.status) || (d && d.SMSMessageData && d.SMSMessageData.Message) || ('HTTP ' + r.status), 120) };
-  } catch (e) { return { ok: false, reason: clip(e.message, 120) }; }
-  finally { clearTimeout(timer); }
+    const cl = await clientPromise;
+    const s = await cl.db(DB_NAME).collection('settings').findOne({ _id: 'global' });
+    return ['hashback', 'texin', 'africastalking'].includes(s && s.smsProvider) ? s.smsProvider : (process.env.EASYCOACH_SMS_PROVIDER || 'hashback');
+  } catch (_) { return process.env.EASYCOACH_SMS_PROVIDER || 'hashback'; }
 }
-app.get('/api/easycoach/sms-enabled', (req, res) => res.json({ on: SMS_ON }));
+function smsErrorCode(data) {
+  const e = data && (data.error || data.code || data.message);
+  if (typeof e === 'string') return e.toUpperCase();
+  if (e && typeof e === 'object') return String(e.code || e.error || e.message || '').toUpperCase();
+  return '';
+}
+async function sendSms(phone, message) {
+  const msisdn = easyHashPayPhone(phone);
+  if (!msisdn) return { ok: false, reason: 'invalid phone number' };
+  const provider = await getSmsProvider();
+  if (provider === 'texin') {
+    const apiKey = process.env.TEXIN_API_KEY || '';
+    if (!apiKey) return { ok: false, reason: 'TEXIN_API_KEY is not set in Render' };
+    const body = { api_key: apiKey, recipient: '+' + msisdn, message };
+    if (process.env.TEXIN_SENDER_ID) body.sender_id = process.env.TEXIN_SENDER_ID;
+    try {
+      const r = await fetch('https://sms.texin.co.ke/api/send_sms', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(15000) });
+      const d = await r.json().catch(() => ({}));
+      const ok = r.ok && (d.success === true || d.status === 'success' || d.status === 'sent' || d.status === 'queued');
+      return ok ? { ok: true, provider: 'texin', id: d.message_id || d.id || '' } : { ok: false, reason: clip(d.message || d.error || ('HTTP ' + r.status), 180) };
+    } catch (e) { return { ok: false, reason: clip(e.message, 150) }; }
+  }
+  if (provider === 'africastalking') {
+    if (!(process.env.AT_USERNAME && process.env.AT_API_KEY)) return { ok: false, reason: 'Africa\'s Talking credentials are not configured' };
+    const sandbox = process.env.AT_USERNAME === 'sandbox';
+    const url = sandbox ? 'https://api.sandbox.africastalking.com/version1/messaging' : 'https://api.africastalking.com/version1/messaging';
+    const body = new URLSearchParams({ username: process.env.AT_USERNAME, to: '+' + msisdn, message });
+    if (process.env.AT_SENDER_ID) body.set('from', process.env.AT_SENDER_ID);
+    try {
+      const r = await fetch(url, { method: 'POST', headers: { apiKey: process.env.AT_API_KEY, Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' }, body, signal: AbortSignal.timeout(15000) });
+      const d = await r.json().catch(() => ({}));
+      const rec = d && d.SMSMessageData && d.SMSMessageData.Recipients && d.SMSMessageData.Recipients[0];
+      return r.ok && rec && /success/i.test(String(rec.status || '')) ? { ok: true, provider: 'africastalking' } : { ok: false, reason: clip((rec && rec.status) || (d.SMSMessageData && d.SMSMessageData.Message) || ('HTTP ' + r.status), 150) };
+    } catch (e) { return { ok: false, reason: clip(e.message, 150) }; }
+  }
+  const apiKey = process.env.HASHBACK_API_KEY || process.env.HASHPAY_API_KEY || '';
+  if (!apiKey) return { ok: false, reason: 'HASHBACK_API_KEY is not set in Render' };
+  const send = async (senderId) => {
+    const body = { to: '0' + msisdn.slice(3), message };
+    if (senderId) body.sender_id = senderId;
+    const r = await fetch('https://www.hashback.co.ke/api/sms/send', { method: 'POST', headers: { Authorization: 'Bearer ' + apiKey, 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(15000) });
+    const d = await r.json().catch(() => ({}));
+    return { r, d };
+  };
+  try {
+    let result = await send('');
+    let code = smsErrorCode(result.d);
+    if (result.r.status === 429 || code.includes('RATE_LIMITED')) {
+      const retry = Math.min(120, Math.max(1, parseInt(result.r.headers.get('Retry-After') || '5', 10) || 5));
+      await new Promise(resolve => setTimeout(resolve, retry * 1000));
+      result = await send('');
+      code = smsErrorCode(result.d);
+    }
+    if ((code.includes('GLOBAL_PERMANENTLY_BLOCKED') || String(result.d.error || '').includes('GLOBAL_PERMANENTLY_BLOCKED')) && process.env.HASHBACK_SENDER_ID) {
+      result = await send(process.env.HASHBACK_SENDER_ID);
+      code = smsErrorCode(result.d);
+    }
+    const d = result.d, id = d.message_id || d.id || d.messageId || (d.data && (d.data.message_id || d.data.id)) || '';
+    const ok = result.r.ok && (d.success === true || /queued|sent|accepted|success/i.test(String(d.status || d.result || '')) || !!id);
+    if (!ok) {
+      let reason = code || d.message || d.detail || ('HTTP ' + result.r.status);
+      if (result.r.status === 402 || code.includes('INSUFFICIENT_FUNDS')) reason = 'HashBack wallet has insufficient funds. Top up the wallet.';
+      else if (code.includes('GLOBAL_PERMANENTLY_BLOCKED')) reason = 'HashBack shared sender is blocked. An approved own sender ID is required.';
+      else if (code.includes('SENDER_NOT_APPROVED')) reason = 'The HashBack sender ID is not approved on this account.';
+      else if (code.includes('TEMPLATE_VARS_MISSING')) reason = 'HashBack reports missing template variables: ' + String(d.message || d.detail || code);
+      else if (result.r.status === 429 || code.includes('RATE_LIMITED')) reason = 'HashBack rate limit reached. Retry later.';
+      return { ok: false, reason: clip(reason, 200), provider: 'hashback' };
+    }
+    if (id) setTimeout(async () => {
+      try {
+        const u = 'https://www.hashback.co.ke/api/sms/status?id=' + encodeURIComponent(String(id));
+        const st = await fetch(u, { headers: { Authorization: 'Bearer ' + apiKey, Accept: 'application/json' }, signal: AbortSignal.timeout(10000) });
+        const sd = await st.json().catch(() => ({}));
+        const status = sd.status || (sd.data && sd.data.status) || sd.result || 'unknown';
+        chatTelegram('📩 EASY COACH SMS STATUS\nMessage ID: ' + clip(id, 100) + '\nStatus: ' + clip(status, 80) + '\nCost: ' + clip(String(sd.cost ?? (sd.data && sd.data.cost) ?? 'not supplied'), 40) + '\nRefunded: ' + String(sd.refunded ?? (sd.data && sd.data.refunded) ?? 'not supplied'));
+      } catch (e) { console.error('HashBack SMS status check failed:', e.message); }
+    }, 10000);
+    return { ok: true, provider: 'hashback', id };
+  } catch (e) { return { ok: false, reason: clip(e.message, 160), provider: 'hashback' }; }
+}
+app.get('/api/easycoach/sms-enabled', async (req, res) => {
+  const provider = await getSmsProvider();
+  const configured = provider === 'hashback' ? !!(process.env.HASHBACK_API_KEY || process.env.HASHPAY_API_KEY)
+    : provider === 'texin' ? !!process.env.TEXIN_API_KEY
+    : !!(process.env.AT_USERNAME && process.env.AT_API_KEY);
+  res.json({ on: configured, provider });
+});
 function ticketSmsText(b, tickets) {
   const lines = ['EASY COACH TICKET', 'Ref: ' + b.ref, b.from + ' to ' + b.to, b.date + (b.time ? ' ' + b.time : '')];
   tickets.forEach((t) => lines.push((t.name ? String(t.name).split(' ')[0] + ': ' : '') + 'Seat ' + t.seat));
