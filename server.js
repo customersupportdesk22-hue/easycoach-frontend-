@@ -281,14 +281,14 @@ const newId = () => 'm' + Date.now().toString(36) + Math.random().toString(36).s
 const ensureIds = (c) => c.msgs.forEach((m) => { if (!m.id) m.id = newId(); });
 const hpTxId = (booking, provider) => {
   if (!booking) return '';
-  const h = provider === 'giftedpay' ? booking.giftedpay : (provider === 'lipawin' ? booking.lipawin : booking.hashpay);
+  const h = provider === 'giftedpay' ? booking.giftedpay : (provider === 'lipawin' ? booking.lipawin : (provider === 'pesaflux' ? booking.pesaflux : booking.hashpay));
   if (!h) return '';
-  return String(provider === 'giftedpay' ? (h.checkoutId || '') : (provider === 'lipawin' ? (h.transactionId || '') : (h.providerReference || h.checkoutId || '')));
+  return String(provider === 'giftedpay' ? (h.checkoutId || '') : (provider === 'lipawin' ? (h.transactionId || '') : (provider === 'pesaflux' ? (h.transactionRequestId || '') : (h.providerReference || h.checkoutId || ''))));
 };
 const hpView = (c, m) => {
   if (m.type !== 'hashpay') return m;
   const bm = c.msgs.find((x) => x.type === 'booking' && x.booking && x.booking.ref === m.ref);
-  const h = bm && bm.booking && (m.provider === 'giftedpay' ? bm.booking.giftedpay : (m.provider === 'lipawin' ? bm.booking.lipawin : bm.booking.hashpay));
+  const h = bm && bm.booking && (m.provider === 'giftedpay' ? bm.booking.giftedpay : (m.provider === 'lipawin' ? bm.booking.lipawin : (m.provider === 'pesaflux' ? bm.booking.pesaflux : bm.booking.hashpay)));
   const paid = !!(bm && bm.booking && bm.booking.status === 'paid');
   const mr = bm && bm.booking && bm.booking.manualReq;
   const pending = !!(h && ['initiating', 'initiated'].includes(h.status) && Date.now() - (h.initiatedAt || h.startedAt || 0) < HASHPAY_PROMPT_TTL + 30000)
