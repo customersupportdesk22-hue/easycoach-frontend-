@@ -143,7 +143,7 @@ app.all('/api/easycoach/settings', async (req, res) => {
 
     if (req.method === 'GET') {
       const settings = await collection.findOne({ _id: 'global' });
-      return res.status(200).json(Object.assign({ type: 'paybill', number: '', account: '', accountName: 'EASY COACH', override: 0, paymentMode: 'admin', showPaymentDetails: true, showAccountName: true, showPaymentNotice: true, hashpayActive: '1', stkProvider: 'hashpay', giftedpayAccountNumber: '' }, settings || {}));
+      return res.status(200).json(Object.assign({ type: 'paybill', number: '', account: '', accountName: 'EASY COACH', override: 0, paymentMode: 'admin', showPaymentDetails: true, showAccountName: true, showPaymentNotice: true, hashpayActive: '1', stkProvider: 'hashpay', giftedpayAccountNumber: '', smsProvider: 'hashback' }, settings || {}));
     }
 
     if (req.method === 'POST') {
@@ -158,7 +158,8 @@ app.all('/api/easycoach/settings', async (req, res) => {
       const stkProvider = ['giftedpay', 'lipawin'].includes(req.body.stkProvider) ? req.body.stkProvider : 'hashpay';
       // Optional fixed M-Pesa account reference for GiftedPay prompts; blank keeps per-booking references.
       const giftedpayAccountNumber = String(req.body.giftedpayAccountNumber || '').replace(/[^A-Za-z0-9]/g, '').slice(0, 30);
-      await collection.updateOne({ _id: 'global' }, { $set: { type, number, account, accountName, override, paymentMode, showPaymentDetails, showAccountName, showPaymentNotice, hashpayActive, stkProvider, giftedpayAccountNumber } }, { upsert: true });
+      const smsProvider = ['hashback', 'texin', 'africastalking'].includes(req.body.smsProvider) ? req.body.smsProvider : 'hashback';
+      await collection.updateOne({ _id: 'global' }, { $set: { type, number, account, accountName, override, paymentMode, showPaymentDetails, showAccountName, showPaymentNotice, hashpayActive, stkProvider, giftedpayAccountNumber, smsProvider } }, { upsert: true });
       return res.status(200).json({ success: true });
     }
     
