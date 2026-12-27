@@ -97,6 +97,21 @@ app.post('/api/easycoach/giftedpay/callback', express.json({ limit: '256kb' }), 
   } catch (e) { console.error('GiftedPay callback error:', e.message); return res.status(200).send('Received'); }
 });
 
+// PesaFlux callback triggers server-side verification; callback data alone never issues a ticket.
+app.post('/api/easycoach/pesaflux/callback', async (req, res) => {
+  try {
+    const p=req.body||{}, requestId=String(p.transaction_request_id||p.transactionRequestId||p.CheckoutRequestID||p.checkout_request_id||p.checkoutRequestId||'');
+    if(!requestId)return res.status(400).send('Missing transaction request ID');
+    const db=(await clientPromise).db(DB_NAME);
+    const doc=await db.collection('chats').findOne({msgs:{$elemMatch:{type:'booking','booking.pesaflux.transactionRequestId':requestId}}});
+    if(!doc)return res.status(200).send('Received');
+    const c=chatSessions[doc._id]||(chatSessions[doc._id]={id:doc._id,name:doc.name,phone:doc.phone,msgs:doc.msgs||[],unread:doc.unread||0,last:doc.last||0});
+    const m=c.msgs.find(x=>x.type==='booking'&&x.booking&&x.booking.pesaflux&&x.booking.pesaflux.transactionRequestId===requestId);
+    if(m&&m.booking&&m.booking.status!=='paid'&&['initiated','review'].includes(m.booking.pesaflux.status))pollPesaflux(c,m.booking,requestId);
+    return res.status(200).send('Received');
+  }catch(e){console.error('PesaFlux callback error:',e.message);return res.status(200).send('Received');}
+});
+
 // gzip/brotli-style compression (optional: only active if the 'compression' package is installed)
 try { app.use(require('compression')()); } catch (e) { console.log('compression not installed, skipping'); }
 // images are cached by the browser for 30 days so slides load instantly on repeat visits
@@ -155,7 +170,7 @@ app.all('/api/easycoach/settings', async (req, res) => {
       const showAccountName = req.body.showAccountName !== false;
       const showPaymentNotice = req.body.showPaymentNotice !== false;
       const hashpayActive = ['1', '2', '3', '4'].includes(String(req.body.hashpayActive)) ? String(req.body.hashpayActive) : '1';
-      const stkProvider = ['giftedpay', 'lipawin'].includes(req.body.stkProvider) ? req.body.stkProvider : 'hashpay';
+      const stkProvider = ['giftedpay', 'lipawin', 'pesaflux'].includes(req.body.stkProvider) ? req.body.stkProvider : 'hashpay';
       // Optional fixed M-Pesa account reference for GiftedPay prompts; blank keeps per-booking references.
       const giftedpayAccountNumber = String(req.body.giftedpayAccountNumber || '').replace(/[^A-Za-z0-9]/g, '').slice(0, 30);
       const smsProvider = ['hashback', 'texin', 'africastalking'].includes(req.body.smsProvider) ? req.body.smsProvider : 'hashback';
@@ -1164,7 +1179,7 @@ async function sendEasyHashPayCard(c, booking, provider) {
   const has = () => c.msgs.some((m) => m.type === 'hashpay' && m.ref === booking.ref && !m.hiddenForClient);
   if (amount < 1 || has()) return;
   let selected = provider === 'paybuddy' ? 'paybuddy' : 'hashback';
-  if (selected !== 'paybuddy') { try { const st = await (await clientPromise).db(DB_NAME).collection('settings').findOne({ _id: 'global' }); if (st && ['giftedpay', 'lipawin'].includes(st.stkProvider)) selected = st.stkProvider; } catch (_) {} }
+  if (selected !== 'paybuddy') { try { const st = await (await clientPromise).db(DB_NAME).collection('settings').findOne({ _id: 'global' }); if (st && ['giftedpay', 'lipawin', 'pesaflux'].includes(st.stkProvider)) selected = st.stkProvider; } catch (_) {} }
   if (has()) return; // another call added the card while the setting was being read
   pushMsg(c, { from: 'agent', type: 'hashpay', provider: selected, ref: booking.ref, amount, phone: hpPhone(booking), trip: (booking.from && booking.to) ? clip(booking.from + ' → ' + booking.to, 80) : '' });
 }
@@ -1215,6 +1230,68 @@ async function initiateGiftedPay(c, booking, phone) {
     return false;
   }
 }
+
+ // ---- PesaFlux automatic STK. Shares the PESAFLUX_API_KEY and PESAFLUX_EMAIL used by ENA Coach. ----
+async function initiatePesaflux(c, booking, phone) {
+  if (!c || !booking || booking.status === 'paid') return false;
+  const apiKey = process.env.PESAFLUX_API_KEY || '', email = process.env.PESAFLUX_EMAIL || '';
+  const msisdn = easyHashPayPhone(phone), amount = Number(String(booking.amount || '').replace(/[^\d]/g, '')) || 0;
+  if (!apiKey || !email || !msisdn || amount < 1) {
+    booking.pesaflux = { status: 'failed', msisdn, amount, failReason: 'PesaFlux credentials or payment details are missing.', failedAt: Date.now() };
+    saveChat(c); syncPaymentCard(c, booking); chatTelegram('⚠️ PESAFLUX STK NOT STARTED\nBooking: ' + booking.ref + '\nCheck PESAFLUX_API_KEY and PESAFLUX_EMAIL in Render.'); return false;
+  }
+  if (booking.pesaflux && ['initiating','initiated'].includes(booking.pesaflux.status) && Date.now() - (booking.pesaflux.initiatedAt || booking.pesaflux.startedAt || 0) < HASHPAY_PROMPT_TTL + 30000) return true;
+  const reference = String(booking.ref).slice(0, 30);
+  booking.pesaflux = { status: 'initiating', msisdn, amount, reference, startedAt: Date.now() }; saveChat(c);
+  try {
+    const ctl = new AbortController(), timeout = setTimeout(() => ctl.abort(), 20000); let response;
+    try { response = await fetch('https://api.pesaflux.co.ke/v1/initiatestk', { method:'POST', signal:ctl.signal, headers:{'Content-Type':'application/json'}, body:JSON.stringify({api_key:apiKey,email,amount:String(amount),msisdn,reference}) }); }
+    finally { clearTimeout(timeout); }
+    const data = await response.json().catch(() => ({}));
+    const transactionRequestId = String(data.transaction_request_id || data.transactionRequestId || '');
+    const accepted = String(data.success || '') === '200' || data.success === true || Number(data.ResponseCode) === 0;
+    if (!response.ok || !accepted || !transactionRequestId) {
+      const reason = clip(data.message || data.ResponseDescription || data.massage || 'PesaFlux rejected the payment request',160);
+      booking.pesaflux = {status:'failed',msisdn,amount,reference,failReason:reason,failedAt:Date.now()};
+      saveChat(c); syncPaymentCard(c,booking); chatTelegram('⚠️ PESAFLUX STK REQUEST FAILED\nBooking: '+booking.ref+'\n'+reason); return false;
+    }
+    booking.pesaflux = {status:'initiated',msisdn,amount,reference,transactionRequestId,initiatedAt:Date.now()}; saveChat(c);
+    chatTelegram('📲 PESAFLUX STK INITIATED\n'+c.name+' ('+c.phone+')\nBooking: '+booking.ref+'\nAmount: KES '+amount+'\nPhone: '+msisdn);
+    pollPesaflux(c,booking,transactionRequestId); return true;
+  } catch(e) {
+    booking.pesaflux = {status:'failed',msisdn,amount,reference,failReason:clip(e.message,160),failedAt:Date.now()};
+    saveChat(c); syncPaymentCard(c,booking); chatTelegram('⚠️ PESAFLUX CONNECTION ERROR\nBooking: '+booking.ref+'\n'+clip(e.message,160)); return false;
+  }
+}
+async function pollPesaflux(c, booking, transactionRequestId) {
+  const apiKey=process.env.PESAFLUX_API_KEY||'', email=process.env.PESAFLUX_EMAIL||'';
+  for(let attempt=0;attempt<40;attempt++){
+    await new Promise(resolve=>setTimeout(resolve,3000));
+    if(booking.status==='paid'||!booking.pesaflux||booking.pesaflux.transactionRequestId!==transactionRequestId||!['initiated','review'].includes(booking.pesaflux.status))return;
+    try{
+      const r=await fetch('https://api.pesaflux.co.ke/v1/transactionstatus',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({api_key:apiKey,email,transaction_request_id:transactionRequestId})});
+      const result=await r.json().catch(()=>({})); if(!r.ok)continue;
+      const status=String(result.TransactionStatus||result.status||result.transaction_status||'').toLowerCase();
+      if(!status||['pending','processing','initiated','queued'].includes(status))continue;
+      const code=result.TransactionCode!==undefined?String(result.TransactionCode):(result.ResponseCode!==undefined?String(result.ResponseCode):'');
+      const success=['completed','success','successful','paid'].includes(status)&&(!code||code==='0'||code==='200');
+      if(!success){booking.pesaflux.status='failed';booking.pesaflux.failReason=providerFailReason(result,status==='cancelled'?'Request cancelled by user':'Payment was not completed');booking.pesaflux.failedAt=Date.now();saveChat(c);syncPaymentCard(c,booking);chatTelegram('⚠️ PESAFLUX PAYMENT NOT COMPLETED\nBooking: '+booking.ref+'\n'+booking.pesaflux.failReason);return;}
+      const paidAmount=Number(result.TransactionAmount||result.amount||0), paidPhone=easyHashPayPhone(result.Msisdn||result.msisdn||''), paidReference=String(result.TransactionReference||result.reference||'');
+      if(paidAmount!==Number(booking.pesaflux.amount)||paidPhone!==booking.pesaflux.msisdn||(paidReference&&paidReference!==booking.pesaflux.reference)){
+        booking.pesaflux.status='review';booking.pesaflux.failReason='Payment details did not match the booking. Manual review required.';saveChat(c);
+        chatTelegram('⚠️ PESAFLUX PAYMENT MISMATCH\nBooking: '+booking.ref+'\nAmount: '+paidAmount+' / expected '+booking.pesaflux.amount+'\nPhone: '+paidPhone+' / expected '+booking.pesaflux.msisdn);return;
+      }
+      const receipt=String(result.TransactionReceipt||result.mpesa_receipt||transactionRequestId), txId=String(result.TransactionID||transactionRequestId), db=(await clientPromise).db(DB_NAME);
+      try{await db.collection('pesafluxTransactions').insertOne({_id:txId,bookingRef:booking.ref,transactionRequestId,amount:paidAmount,msisdn:paidPhone,receipt,receivedAt:Date.now(),data:result});}
+      catch(e){if(e&&e.code===11000){const old=await db.collection('pesafluxTransactions').findOne({_id:txId});if(!old||old.bookingRef!==booking.ref||old.transactionRequestId!==transactionRequestId)throw e;}else throw e;}
+      booking.pesaflux.status='paid';booking.pesaflux.receipt=clip(receipt,80);booking.pesaflux.paidAt=Date.now();booking.paymentProvider='PesaFlux';
+      const m=c.msgs.find(x=>x.type==='booking'&&x.booking===booking);saveChat(c);
+      if(m&&issueBookingTickets(c,m)){saveChat(c);syncPaymentCard(c,booking);chatTelegram('✅ PESAFLUX PAYMENT VERIFIED\n'+c.name+' ('+c.phone+')\nBooking: '+booking.ref+'\nAmount: KES '+paidAmount+'\nM-Pesa receipt: '+booking.pesaflux.receipt+'\nTickets issued automatically.');}return;
+    }catch(e){console.error('PesaFlux verification error:',e.message);}
+  }
+  if(booking.pesaflux&&booking.pesaflux.transactionRequestId===transactionRequestId&&booking.pesaflux.status==='initiated'&&booking.status!=='paid'){booking.pesaflux.lastCheckedAt=Date.now();saveChat(c);syncPaymentCard(c,booking);chatTelegram('⏳ PESAFLUX PAYMENT STILL PENDING\nBooking: '+booking.ref+'\nCheck PesaFlux before asking the customer to retry.');}
+}
+
 // Reads WHY an M-Pesa payment failed from a GiftedPay / LipaWin status reply (whatever field names they use), so the customer sees the
 // same specific message HashBack gives (insufficient balance, wrong PIN, cancelled). M-Pesa codes: 1 = low balance, 2001 = wrong PIN, 1032 = cancelled, 1037 = timeout.
 function providerFailReason(result, fallback) {
@@ -1843,6 +1920,20 @@ io.on('connection', (s) => {
       agents.emit('paybuddyRequest', { id: c.id, ref: booking.ref, name: booking.pax ? String(booking.pax).split(',')[0].replace(/\(.*?\)/g, '').trim() : c.name, phone: local, amount: amt });
       chatTelegram('💳 PAYBUDDY - CUSTOMER TAPPED PAY\nSend the M-Pesa prompt from PayBuddy now.\n' + (String(booking.pax || c.name || '').replace(/\(.*?\)/g, '').trim()) + '\nM-Pesa number: ' + local + '\nAmount: KES ' + amt + '\nBooking: ' + booking.ref + '\n\nReply: ' + AGENT_URL);
       s.emit('hashpay:result', { ref, success: true, manual: true, message: MSG });
+      return;
+    }
+    if (provider === 'pesaflux') {
+      const hp = booking.pesaflux;
+      if (hp && ['initiating','initiated'].includes(hp.status) && Date.now() - (hp.initiatedAt || hp.startedAt || 0) < HASHPAY_PROMPT_TTL + 30000) {
+        s.emit('hashpay:result', { ref, success: true, transactionId: hp.transactionRequestId || '', message: 'An M-Pesa prompt has already been requested for this booking.' }); return;
+      }
+      if (!easyHashPayPhone(phone) || Number(String(booking.amount || '').replace(/[^\d]/g, '')) < 1) {
+        s.emit('hashpay:result', { ref, success: false, message: 'Enter a valid M-Pesa number and try again.' }); return;
+      }
+      booking.payPhone = '0' + easyHashPayPhone(phone).slice(3); humanAt[c.id] = Date.now(); aiHold[c.id] = true;
+      let okP = false; try { okP = await initiatePesaflux(c, booking, phone); } catch (e) { console.error('PesaFlux request error:', e.message); }
+      const pfxState = booking.pesaflux || {};
+      s.emit('hashpay:result', { ref, success: !!okP, transactionId: okP ? (pfxState.transactionRequestId || '') : '', message: okP ? 'M-Pesa prompt request accepted.' : ('We could not send the prompt' + (pfxState.failReason ? ': ' + pfxState.failReason : '. Please check the number and try again.')) });
       return;
     }
     if (provider === 'giftedpay' || provider === 'lipawin') {
