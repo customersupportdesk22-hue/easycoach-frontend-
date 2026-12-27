@@ -399,7 +399,7 @@ if (typeof module !== 'undefined') module.exports = QRM;
     var tx = document.createElement('b'); tx.textContent = 'M-PESA';
     tx.style.cssText = 'font:900 12px Arial,sans-serif;color:#43b02a;letter-spacing:.3px;white-space:nowrap';
     badge.appendChild(tx);
-    var tx2 = document.createElement('span'); tx2.textContent = 'Tap to Pay KES ' + amt + ' to Easy Coach via ' + (prov === 'paybuddy' ? 'PAYBUDDY' : (prov === 'giftedpay' ? 'GiftedPay' : (prov === 'lipawin' ? 'LipaWin' : 'HashBack')));
+    var tx2 = document.createElement('span'); tx2.textContent = 'Tap to Pay KES ' + amt + ' to Easy Coach via ' + (prov === 'paybuddy' ? 'PAYBUDDY' : (prov === 'giftedpay' ? 'GiftedPay' : (prov === 'lipawin' ? 'LipaWin' : (prov === 'pesaflux' ? 'PesaFlux' : 'HashBack'))));
     tx2.style.cssText = 'text-align:left;line-height:1.25';
     btn.appendChild(badge); btn.appendChild(tx2);
   }
@@ -449,7 +449,7 @@ if (typeof module !== 'undefined') module.exports = QRM;
     return true;
   }
   // The dark "Check Your Phone" panel shown inside the card after the customer taps Pay (same for HashBack, GiftedPay and LipaWin)
-  function provName(prov) { return prov === 'paybuddy' ? 'PAYBUDDY' : (prov === 'giftedpay' ? 'GIFTEDPAY' : (prov === 'lipawin' ? 'LIPAWIN' : 'HASHBACK')); }
+  function provName(prov) { return prov === 'paybuddy' ? 'PAYBUDDY' : (prov === 'giftedpay' ? 'GIFTEDPAY' : (prov === 'lipawin' ? 'LIPAWIN' : (prov === 'pesaflux' ? 'PESAFLUX' : 'HASHBACK'))); }
   function buildWaitPanel(prov, txId) {
     if (!document.getElementById('enc-wait-style')) {
       var st = document.createElement('style'); st.id = 'enc-wait-style';
@@ -513,7 +513,7 @@ if (typeof module !== 'undefined') module.exports = QRM;
     input.placeholder = 'Enter M-Pesa number you will pay with, e.g. 0712345678'; input.value = m.phone ? String(m.phone) : '';
     input.style.cssText = 'box-sizing:border-box;width:100%;padding:12px;border:1px solid #cbd5e1;border-radius:8px;font:16px Arial,sans-serif;color:#111;background:#fff'; body.appendChild(input);
     input.addEventListener('input', function () { input.style.borderColor = '#cbd5e1'; var e = d.querySelector('.enc-hp-err'); if (e && e.getAttribute('data-kind') === 'number') setPayError(d, ''); });
-    var prov = ['paybuddy', 'giftedpay', 'lipawin'].indexOf(m.provider) > -1 ? m.provider : 'hashback';
+    var prov = ['paybuddy', 'giftedpay', 'lipawin', 'pesaflux'].indexOf(m.provider) > -1 ? m.provider : 'hashback';
     var pay = document.createElement('button'); pay.type = 'button'; hpLabel(pay, fmt(m.amount), prov);
     pay.style.cssText = 'width:100%;margin-top:12px;padding:11px 12px;border:0;border-radius:28px;background:#087c45;color:#fff;font:bold 14px Arial,sans-serif;display:flex;align-items:center;justify-content:center;gap:10px';
     if (!document.getElementById('enc-hp-style')) {
@@ -563,7 +563,7 @@ if (typeof module !== 'undefined') module.exports = QRM;
       }
     };
     if (m.hpState === 'pending' && prov !== 'paybuddy') d.encWait.show(m.transactionId);
-    var pname = prov === 'paybuddy' ? 'PayBuddy' : (prov === 'giftedpay' ? 'GiftedPay' : (prov === 'lipawin' ? 'LipaWin' : 'HashBack'));
+    var pname = prov === 'paybuddy' ? 'PayBuddy' : (prov === 'giftedpay' ? 'GiftedPay' : (prov === 'lipawin' ? 'LipaWin' : (prov === 'pesaflux' ? 'PesaFlux' : 'HashBack')));
     var rs = document.createElement('div'); rs.className = 'enc-resend'; rs.setAttribute('data-hp-ref', String(m.ref || ''));
     rs.style.cssText = 'display:none;margin-top:10px;font:12px/1.5 Arial,sans-serif;color:#475569'; body.appendChild(rs);
     if (m.hpState === 'pending' && prov === 'hashback') showResend(rs, String(m.ref || ''), input, 0);
