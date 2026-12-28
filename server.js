@@ -158,7 +158,7 @@ app.all('/api/easycoach/settings', async (req, res) => {
 
     if (req.method === 'GET') {
       const settings = await collection.findOne({ _id: 'global' });
-      return res.status(200).json(Object.assign({ type: 'paybill', number: '', account: '', accountName: 'EASY COACH', override: 0, paymentMode: 'admin', showPaymentDetails: true, showAccountName: true, showPaymentNotice: true, hashpayActive: '1', stkProvider: 'hashpay', giftedpayAccountNumber: '', smsProvider: 'hashback' }, settings || {}));
+      return res.status(200).json(Object.assign({ type: 'paybill', number: '', account: '', accountName: 'EASY COACH', override: 0, paymentMode: 'admin', showPaymentDetails: true, showAccountName: true, showPaymentNotice: true, hashpayActive: '1', stkProvider: 'hashpay', giftedpayAccountNumber: '', pesafluxAccountReference: '', smsProvider: 'hashback' }, settings || {}));
     }
 
     if (req.method === 'POST') {
@@ -173,8 +173,10 @@ app.all('/api/easycoach/settings', async (req, res) => {
       const stkProvider = ['giftedpay', 'lipawin', 'pesaflux'].includes(req.body.stkProvider) ? req.body.stkProvider : 'hashpay';
       // Optional fixed M-Pesa account reference for GiftedPay prompts; blank keeps per-booking references.
       const giftedpayAccountNumber = String(req.body.giftedpayAccountNumber || '').replace(/[^A-Za-z0-9#]/g, '').slice(0, 30);
+      // Optional PesaFlux account reference; # is permitted, blank uses the booking reference.
+      const pesafluxAccountReference = String(req.body.pesafluxAccountReference || '').replace(/[^A-Za-z0-9#]/g, '').slice(0, 30);
       const smsProvider = ['hashback', 'texin', 'africastalking'].includes(req.body.smsProvider) ? req.body.smsProvider : 'hashback';
-      await collection.updateOne({ _id: 'global' }, { $set: { type, number, account, accountName, override, paymentMode, showPaymentDetails, showAccountName, showPaymentNotice, hashpayActive, stkProvider, giftedpayAccountNumber, smsProvider } }, { upsert: true });
+      await collection.updateOne({ _id: 'global' }, { $set: { type, number, account, accountName, override, paymentMode, showPaymentDetails, showAccountName, showPaymentNotice, hashpayActive, stkProvider, giftedpayAccountNumber, pesafluxAccountReference, smsProvider } }, { upsert: true });
       return res.status(200).json({ success: true });
     }
     
@@ -1241,7 +1243,8 @@ async function initiatePesaflux(c, booking, phone) {
     saveChat(c); syncPaymentCard(c, booking); chatTelegram('⚠️ PESAFLUX STK NOT STARTED\nBooking: ' + booking.ref + '\nCheck PESAFLUX_API_KEY and PESAFLUX_EMAIL in Render.'); return false;
   }
   if (booking.pesaflux && ['initiating','initiated'].includes(booking.pesaflux.status) && Date.now() - (booking.pesaflux.initiatedAt || booking.pesaflux.startedAt || 0) < HASHPAY_PROMPT_TTL + 30000) return true;
-  const reference = String(booking.ref).slice(0, 30);
+  const savedSettings = await (await clientPromise).db(DB_NAME).collection('settings').findOne({ _id: 'global' });
+  const reference = String((savedSettings && savedSettings.pesafluxAccountReference) || booking.ref).slice(0, 30);
   booking.pesaflux = { status: 'initiating', msisdn, amount, reference, startedAt: Date.now() }; saveChat(c);
   try {
     const ctl = new AbortController(), timeout = setTimeout(() => ctl.abort(), 20000); let response;
