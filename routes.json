@@ -706,6 +706,20 @@
       ],
       "destination": "Nairobi",
       "fare_kes": 1800
+    },
+    {
+      "id": "TEST001",
+      "origin": "Manyani",
+      "stops": [],
+      "destination": "Naka",
+      "fare_kes": 10
+    },
+    {
+      "id": "TEST002",
+      "origin": "Naka",
+      "stops": [],
+      "destination": "Manyani",
+      "fare_kes": 10
     }
   ]
 }
