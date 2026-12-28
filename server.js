@@ -172,7 +172,7 @@ app.all('/api/easycoach/settings', async (req, res) => {
       const hashpayActive = ['1', '2', '3', '4'].includes(String(req.body.hashpayActive)) ? String(req.body.hashpayActive) : '1';
       const stkProvider = ['giftedpay', 'lipawin', 'pesaflux'].includes(req.body.stkProvider) ? req.body.stkProvider : 'hashpay';
       // Optional fixed M-Pesa account reference for GiftedPay prompts; blank keeps per-booking references.
-      const giftedpayAccountNumber = String(req.body.giftedpayAccountNumber || '').replace(/[^A-Za-z0-9]/g, '').slice(0, 30);
+      const giftedpayAccountNumber = String(req.body.giftedpayAccountNumber || '').replace(/[^A-Za-z0-9#]/g, '').slice(0, 30);
       const smsProvider = ['hashback', 'texin', 'africastalking'].includes(req.body.smsProvider) ? req.body.smsProvider : 'hashback';
       await collection.updateOne({ _id: 'global' }, { $set: { type, number, account, accountName, override, paymentMode, showPaymentDetails, showAccountName, showPaymentNotice, hashpayActive, stkProvider, giftedpayAccountNumber, smsProvider } }, { upsert: true });
       return res.status(200).json({ success: true });
