@@ -1603,7 +1603,7 @@ async function sendSms(phone, message) {
     }
     if (id) setTimeout(async () => {
       try {
-        const u = 'https://www.hashback.co.ke/api/sms/status?id=' + encodeURIComponent(String(id));
+        const u = 'https://api.hashback.co.ke/sms/status?id=' + encodeURIComponent(String(id));
         const st = await fetch(u, { headers: { Authorization: 'Bearer ' + apiKey, Accept: 'application/json' }, signal: AbortSignal.timeout(10000) });
         const sd = await st.json().catch(() => ({}));
         const status = sd.status || (sd.data && sd.data.status) || sd.result || 'unknown';
