@@ -1290,7 +1290,7 @@ async function pollPesaflux(c, booking, transactionRequestId) {
       booking.pesaflux.status='paid';booking.pesaflux.receipt=clip(receipt,80);booking.pesaflux.paidAt=Date.now();booking.paymentProvider='PesaFlux';
       const m=c.msgs.find(x=>x.type==='booking'&&x.booking===booking);saveChat(c);
       if(m){issueBookingTickets(c,m);saveChat(c);syncPaymentCard(c,booking);}
-      if(!booking.pesaflux.verifiedNotificationSentAt){booking.pesaflux.verifiedNotificationSentAt=Date.now();saveChat(c);chatTelegram('✅ PESAFLUX PAYMENT VERIFIED\\n'+c.name+' ('+c.phone+')\\nBooking: '+booking.ref+'\\nAmount: KES '+paidAmount+'\\nM-Pesa receipt: '+booking.pesaflux.receipt+'\\nTickets issued automatically.');}return;
+      if(!booking.pesaflux.verifiedNotificationSentAt){booking.pesaflux.verifiedNotificationSentAt=Date.now();saveChat(c);chatTelegram('✅ PESAFLUX PAYMENT VERIFIED\n'+c.name+' ('+c.phone+')\nBooking: '+booking.ref+'\nAmount: KES '+paidAmount+'\nM-Pesa receipt: '+booking.pesaflux.receipt+'\nTickets issued automatically.');}return;
     }catch(e){console.error('PesaFlux verification error:',e.message);}
   }
   if(booking.pesaflux&&booking.pesaflux.transactionRequestId===transactionRequestId&&booking.pesaflux.status==='initiated'&&booking.status!=='paid'){booking.pesaflux.lastCheckedAt=Date.now();saveChat(c);syncPaymentCard(c,booking);chatTelegram('⏳ PESAFLUX PAYMENT STILL PENDING\nBooking: '+booking.ref+'\nCheck PesaFlux before asking the customer to retry.');}
