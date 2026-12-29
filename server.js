@@ -725,7 +725,7 @@ function destRouteFare(from, to) {
   const a = String(from || '').toLowerCase().trim(), b = String(to || '').toLowerCase().trim();
   if (!a || !b || a === b) return 0;
   // Butere has a fixed base fare to or from every destination.
-  if (a === 'butere' || b === 'butere') return 1700;
+  if (['butere', 'makunga'].includes(a) || ['butere', 'makunga'].includes(b)) return 1700;
   if (!(a in destFares) && !(b in destFares)) return 0;
   return Math.max(destFares[a] || destDefaultFare, destFares[b] || destDefaultFare);
 }
@@ -742,7 +742,7 @@ function seatClass(label) {
 function expectedTotal(from, to, seatStr, override) {
   const f = String(from || '').trim().toLowerCase(), t = String(to || '').trim().toLowerCase();
   const r = aiRoutes.find((x) => x.from.toLowerCase() === f && x.to.toLowerCase() === t);
-  const base = override > 0 ? override : (f === 'butere' || t === 'butere' ? 1700 : (r ? r.fare : destRouteFare(from, to)));
+  const base = override > 0 ? override : (['butere', 'makunga'].includes(f) || ['butere', 'makunga'].includes(t) ? 1700 : (r ? r.fare : destRouteFare(from, to)));
   if (!base) return null;
   const seats = String(seatStr || '').split(/[,\s]+/).filter(Boolean);
   if (!seats.length) return null;
