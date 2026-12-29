@@ -786,7 +786,8 @@ function searchRoutes() {
   const exactRoute = ALL_ROUTES.find(r => r.origin.toLowerCase() === fromSearch && r.destination.toLowerCase() === toSearch);
   let fareSettings = JSON.parse(localStorage.getItem('easyCoachFareSettings')) || { override: 0 };
   let baseFare;
-  if (exactRoute) baseFare = Number(exactRoute.fare_kes) || 0;
+  if (fromSearch === 'butere' || toSearch === 'butere') baseFare = 1700;
+  else if (exactRoute) baseFare = Number(exactRoute.fare_kes) || 0;
   else {
     // no exact route in routes.json: use the fare from destinations.json (the higher of the two towns)
     const df = c => DEST_FARES[c] || DEFAULT_DEST_FARE;
