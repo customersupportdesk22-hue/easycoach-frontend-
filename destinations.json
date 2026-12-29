@@ -1,5 +1,5 @@
 {
-  "_note": "Butere has a fixed KES 1,700 base fare to or from any listed destination. Other destinations retain the existing fallback pricing.",
+  "_note": "Butere, Makunga and Juba have a fixed KES 1,700 base fare to or from any listed destination. Other destinations retain the existing fallback pricing.",
   "default_fare": 1600,
   "destinations": [
     {
@@ -604,6 +604,10 @@
     },
     {
       "name": "Makunga",
+      "fare": 1700
+    },
+    {
+      "name": "Juba",
       "fare": 1700
     }
   ]
