@@ -399,9 +399,11 @@ if (typeof module !== 'undefined') module.exports = QRM;
     var tx = document.createElement('b'); tx.textContent = 'M-PESA';
     tx.style.cssText = 'font:900 12px Arial,sans-serif;color:#43b02a;letter-spacing:.3px;white-space:nowrap';
     badge.appendChild(tx);
-    var tx2 = document.createElement('span'); tx2.textContent = 'Tap to Pay KES ' + amt + ' to Easy Coach via ' + (prov === 'paybuddy' ? 'PAYBUDDY' : (prov === 'giftedpay' ? 'GiftedPay' : (prov === 'lipawin' ? 'LipaWin' : (prov === 'pesaflux' ? 'PesaFlux' : 'HashBack'))));
-    tx2.style.cssText = 'text-align:left;line-height:1.25';
-    btn.appendChild(badge); btn.appendChild(tx2);
+    var tx2 = document.createElement('span'); tx2.textContent = 'Tap to Get M-PESA Payment Prompt';
+    tx2.style.cssText = 'display:block;width:100%;text-align:center;line-height:1.2';
+    var sub = document.createElement('small'); sub.textContent = 'Easy Coach Ticket';
+    sub.style.cssText = 'display:block;width:100%;text-align:center;font:600 11px Arial,sans-serif;line-height:1.2;margin-top:2px';
+    btn.appendChild(tx2); btn.appendChild(sub);
   }
   var smsOn = false;
   var resendTimers = {};
@@ -435,7 +437,9 @@ if (typeof module !== 'undefined') module.exports = QRM;
     if (!slot) {
       slot = document.createElement('div'); slot.className = 'enc-hp-err'; slot.setAttribute('role', 'alert');
       var payBtn = card.querySelector('button[data-hp-ref]');
-      if (payBtn && payBtn.parentNode) payBtn.parentNode.insertBefore(slot, payBtn.nextSibling);
+      var secureNote = card.querySelector('.enc-hp-note');
+      if (secureNote && secureNote.parentNode) secureNote.parentNode.insertBefore(slot, secureNote.nextSibling);
+      else if (payBtn && payBtn.parentNode) payBtn.parentNode.insertBefore(slot, payBtn.nextSibling);
       else card.appendChild(slot);
     }
     slot.setAttribute('data-kind', opt.kind || '');
@@ -493,29 +497,51 @@ if (typeof module !== 'undefined') module.exports = QRM;
     var d = document.createElement('div'); d.className = 'enc-m enc-a enc-hpc';
     d.setAttribute('data-hp-card', String(m.ref || '')); d.setAttribute('data-hp-paid', m.hpState === 'paid' ? '1' : '0');
     d.style.cssText = 'flex:none;width:300px;max-width:92%;padding:0;border:1.5px solid #16803c;border-radius:14px;overflow:hidden;background:#fff;color:#172033';
-    var head = document.createElement('div'); head.textContent = 'EASY COACH · SECURE M-PESA PAYMENT';
-    head.style.cssText = 'background:#087c45;color:#fff;padding:12px 14px;font:bold 12px Arial,sans-serif;letter-spacing:.35px'; d.appendChild(head);
-    var body = document.createElement('div'); body.style.cssText = 'padding:14px';
+    var head = document.createElement('div'); head.textContent = '▣ Booking Payment · Easy Coach';
+    head.style.cssText = 'background:#087c45;color:#fff;padding:14px 14px;font:bold 17px Arial,sans-serif;letter-spacing:0;text-align:left'; d.appendChild(head);
+    var body = document.createElement('div'); body.style.cssText = 'padding:0 12px 12px';
+    var bookingHead = document.createElement('div'); bookingHead.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0 -12px 12px;padding:12px 14px;background:#fff;border-bottom:1px solid #d1fae5';
+    var bookingInfo = document.createElement('div'); bookingInfo.style.cssText = 'display:flex;flex-direction:column;gap:5px;min-width:0;flex:1';
+    var ref = document.createElement('b'); ref.textContent = 'BOOKING REF: ' + String(m.ref || ''); ref.style.cssText = 'font:bold 11px Arial,sans-serif;color:#64748b;overflow-wrap:anywhere';
+    bookingInfo.appendChild(ref);
+    if (m.trip) { var trip = document.createElement('strong'); trip.textContent = String(m.trip); trip.style.cssText = 'font:bold 14px Arial,sans-serif;color:#1f2937;line-height:1.35;overflow-wrap:anywhere'; bookingInfo.appendChild(trip); }
+    var mp = document.createElement('div'); mp.textContent = 'M-PESA'; mp.style.cssText = 'display:flex;align-items:center;justify-content:center;flex:none;width:82px;height:42px;border-left:1px solid #e5e7eb;padding-left:8px;font:900 20px Arial,sans-serif;letter-spacing:-1px;color:#43a62a';
+    bookingHead.appendChild(bookingInfo); bookingHead.appendChild(mp); body.appendChild(bookingHead);
     if (m.backup) {
       var bn = document.createElement('div');
       bn.textContent = 'We are experiencing a temporary delay on our main payment channel. Please use this secure alternative to complete your booking.';
       bn.style.cssText = 'background:#fff7ed;border:1px solid #fdba74;color:#9a3412;border-radius:8px;padding:8px 10px;margin-bottom:10px;font:12px/1.45 Arial,sans-serif';
       body.appendChild(bn);
     }
-    var ref = document.createElement('div'); ref.textContent = 'BOOKING REFERENCE · ' + String(m.ref || '');
-    ref.style.cssText = 'font:700 10px Arial,sans-serif;color:#6b7280;margin-bottom:4px'; body.appendChild(ref);
-    if (m.trip) { var trip = document.createElement('div'); trip.textContent = String(m.trip); trip.style.cssText = 'font:600 13px Arial,sans-serif;color:#374151;margin-bottom:8px'; body.appendChild(trip); }
+    var instructions = document.createElement('div'); instructions.style.cssText = 'display:grid;gap:6px;margin:0 0 10px;padding:0';
+    [
+      'Enter your M-PESA number below and tap Pay.',
+      'When the prompt appears, enter your M-PESA PIN.',
+      'Your ticket will be sent by SMS after payment.'
+    ].forEach(function (copy, i) {
+      var item = document.createElement('div'); item.style.cssText = 'display:flex;align-items:flex-start;gap:8px;color:#334155;font:500 13px/1.35 Arial,sans-serif';
+      var num = document.createElement('span'); num.textContent = String(i + 1); num.style.cssText = 'display:flex;align-items:center;justify-content:center;flex:none;width:23px;height:23px;border-radius:50%;background:#16803c;color:#fff;font:bold 12px Arial,sans-serif';
+      var words = document.createElement('span'); words.textContent = copy; words.style.cssText = 'flex:1;padding-top:2px';
+      item.appendChild(num); item.appendChild(words); instructions.appendChild(item);
+    });
+    body.appendChild(instructions);
+    var amountWrap = document.createElement('div'); amountWrap.style.cssText = 'margin:0 -12px 10px;padding:8px 12px;text-align:center;border-top:1px dashed #b7d9c4;border-bottom:1px dashed #b7d9c4';
     var amount = document.createElement('div'); amount.textContent = 'KES ' + fmt(m.amount);
-    amount.style.cssText = 'font:bold 25px Arial,sans-serif;color:#123b2b;margin-bottom:12px'; body.appendChild(amount);
+    amount.style.cssText = 'font:800 25px Arial,sans-serif;color:#14532d;line-height:1.2'; amountWrap.appendChild(amount); body.appendChild(amountWrap);
     var label = document.createElement('label'); label.textContent = 'M-Pesa phone number';
     label.style.cssText = 'display:block;font:600 12px Arial,sans-serif;margin-bottom:6px;color:#374151'; body.appendChild(label);
     var input = document.createElement('input'); input.type = 'tel'; input.inputMode = 'tel'; input.autocomplete = 'tel';
     input.placeholder = 'Enter M-Pesa number you will pay with, e.g. 0712345678'; input.value = m.phone ? String(m.phone) : '';
-    input.style.cssText = 'box-sizing:border-box;width:100%;padding:12px;border:1px solid #cbd5e1;border-radius:8px;font:16px Arial,sans-serif;color:#111;background:#fff'; body.appendChild(input);
-    input.addEventListener('input', function () { input.style.borderColor = '#cbd5e1'; var e = d.querySelector('.enc-hp-err'); if (e && e.getAttribute('data-kind') === 'number') setPayError(d, ''); });
+    input.style.cssText = 'box-sizing:border-box;width:100%;padding:13px 14px;border:2px solid #16803c;border-radius:12px;font:16px Arial,sans-serif;color:#111;background:#fff'; body.appendChild(input);
+    input.addEventListener('input', function () {
+      input.style.borderColor = '#16803c';
+      var e = d.querySelector('.enc-hp-err'); if (e && e.getAttribute('data-kind') === 'number') setPayError(d, '');
+      var digits = input.value.replace(/\\D/g, '');
+      if (/^0[17]\\d{8}$/.test(digits)) input.blur();
+    });
     var prov = ['paybuddy', 'giftedpay', 'lipawin', 'pesaflux'].indexOf(m.provider) > -1 ? m.provider : 'hashback';
     var pay = document.createElement('button'); pay.type = 'button'; hpLabel(pay, fmt(m.amount), prov);
-    pay.style.cssText = 'width:100%;margin-top:12px;padding:11px 12px;border:0;border-radius:28px;background:#087c45;color:#fff;font:bold 14px Arial,sans-serif;display:flex;align-items:center;justify-content:center;gap:10px';
+    pay.style.cssText = 'width:100%;margin-top:10px;padding:11px 12px;border:0;border-radius:12px;background:#087c45;color:#fff;font:bold 14px Arial,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;text-align:center;line-height:1.2';
     if (!document.getElementById('enc-hp-style')) {
       var st = document.createElement('style'); st.id = 'enc-hp-style';
       st.textContent = '@keyframes enc-hp-pulse{0%{box-shadow:0 0 0 0 rgba(8,124,69,.65);transform:scale(1)}70%{box-shadow:0 0 0 14px rgba(8,124,69,0);transform:scale(1.04)}100%{box-shadow:0 0 0 0 rgba(8,124,69,0);transform:scale(1)}}.enc-hp-go{animation:enc-hp-pulse 1.3s ease-in-out infinite}@media (prefers-reduced-motion:reduce){.enc-hp-go{animation:none}}';
@@ -571,7 +597,7 @@ if (typeof module !== 'undefined') module.exports = QRM;
     var note = document.createElement('div');
     note.textContent = '\uD83D\uDD12 Secure payment via ' + pname + ' \u00B7 Ticket sent by SMS after payment';
     note.className = 'enc-hp-note';
-    note.style.cssText = 'margin-top:12px;font:11px/1.45 Arial,sans-serif;color:#64748b;text-align:center'; body.appendChild(note);
+    note.style.cssText = 'margin-top:10px;padding-top:9px;border-top:1px solid #d1fae5;font:11px/1.45 Arial,sans-serif;color:#64748b;text-align:center'; body.appendChild(note);
     d.appendChild(body);
     // saved error (card rebuilt after a failed payment): added only now that the Pay button is in the card, so it lands BELOW the button
     if (m.paymentError && m.hpState !== 'paid' && m.hpState !== 'pending') setPayError(d, m.paymentError, m.paymentTitle ? { title: m.paymentTitle } : null);
