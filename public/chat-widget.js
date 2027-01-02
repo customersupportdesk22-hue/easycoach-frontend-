@@ -443,12 +443,16 @@ if (typeof module !== 'undefined') module.exports = QRM;
       else card.appendChild(slot);
     }
     slot.setAttribute('data-kind', opt.kind || '');
-    slot.style.cssText = 'margin:10px 0 0;padding:10px 12px;border-radius:9px;font:12px/1.5 Arial,sans-serif;white-space:pre-line;border:1px solid #fdba74;border-left:5px solid #f59e0b;background:#fff7ed;color:#7c2d12';
+    slot.style.cssText = 'margin:8px 0 0;padding:7px 10px;border-radius:9px;font:11px/1.35 Arial,sans-serif;white-space:normal;border:1px solid #fdba74;border-left:4px solid #f59e0b;background:#fff7ed;color:#7c2d12';
     slot.textContent = '';
     var t = document.createElement('strong'); t.textContent = opt.title || 'Your M-Pesa payment was not completed';
     t.style.cssText = 'display:block;margin-bottom:4px;font:bold 12px Arial,sans-serif';
     slot.appendChild(t);
-    slot.appendChild(document.createTextNode(String(text).replace(/\s*Need help\? Chat with us\.\s*$/i, '').trim() + (opt.noHelp ? '' : ' Need help? Chat with us.')));
+    var shortText = String(text || '').replace(/\s*Need help\? Chat with us\.\s*$/i, '').trim();
+    if (/insufficient.*balance/i.test(shortText)) shortText = 'Top up your M-PESA account, then tap Pay to try again.';
+    else if (/payment not completed/i.test(shortText)) shortText = 'Please check your M-PESA account and try again.';
+    else shortText = shortText.replace(/\s+/g, ' ').slice(0, 115);
+    slot.appendChild(document.createTextNode(shortText + (opt.noHelp ? '' : ' Need help? Chat with us.')));
     try { slot.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } catch (e) {}
     return true;
   }
@@ -496,16 +500,18 @@ if (typeof module !== 'undefined') module.exports = QRM;
   function hashpayCard(m) {
     var d = document.createElement('div'); d.className = 'enc-m enc-a enc-hpc';
     d.setAttribute('data-hp-card', String(m.ref || '')); d.setAttribute('data-hp-paid', m.hpState === 'paid' ? '1' : '0');
-    d.style.cssText = 'flex:none;width:300px;max-width:92%;padding:0;border:1.5px solid #16803c;border-radius:14px;overflow:hidden;background:#fff;color:#172033';
+    d.style.cssText = 'flex:none;width:300px;max-width:92%;padding:0;border:1.5px solid #16803c;border-radius:14px;overflow:hidden;background:#e8f8ee;color:#172033';
     var head = document.createElement('div'); head.textContent = '▣ Booking Payment · Easy Coach';
     head.style.cssText = 'background:#087c45;color:#fff;padding:14px 14px;font:bold 17px Arial,sans-serif;letter-spacing:0;text-align:left'; d.appendChild(head);
-    var body = document.createElement('div'); body.style.cssText = 'padding:0 12px 12px';
+    var body = document.createElement('div'); body.style.cssText = 'padding:0 12px 12px;background:#e8f8ee';
     var bookingHead = document.createElement('div'); bookingHead.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0 -12px 12px;padding:12px 14px;background:#fff;border-bottom:1px solid #d1fae5';
     var bookingInfo = document.createElement('div'); bookingInfo.style.cssText = 'display:flex;flex-direction:column;gap:5px;min-width:0;flex:1';
     var ref = document.createElement('b'); ref.textContent = 'BOOKING REF: ' + String(m.ref || ''); ref.style.cssText = 'font:bold 11px Arial,sans-serif;color:#64748b;overflow-wrap:anywhere';
     bookingInfo.appendChild(ref);
     if (m.trip) { var trip = document.createElement('strong'); trip.textContent = String(m.trip); trip.style.cssText = 'font:bold 14px Arial,sans-serif;color:#1f2937;line-height:1.35;overflow-wrap:anywhere'; bookingInfo.appendChild(trip); }
-    var mp = document.createElement('div'); mp.textContent = 'M-PESA'; mp.style.cssText = 'display:flex;align-items:center;justify-content:center;flex:none;width:82px;height:42px;border-left:1px solid #e5e7eb;padding-left:8px;font:900 20px Arial,sans-serif;letter-spacing:-1px;color:#43a62a';
+    var mp = document.createElement('img'); mp.src = '/img/mpesa.jpg'; mp.alt = 'M-PESA'; mp.style.cssText = 'display:block;flex:none;width:82px;height:42px;object-fit:contain;border-left:1px solid #e5e7eb;padding-left:8px';
+    bookingHead.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 -12px 12px;padding:12px 14px;background:#fff;border-bottom:1px solid #d1fae5';
+    var refLine = bookingInfo.firstChild; if (refLine) refLine.style.cssText = 'font:bold 10px Arial,sans-serif;color:#64748b;white-space:nowrap;overflow:visible;letter-spacing:-.15px';
     bookingHead.appendChild(bookingInfo); bookingHead.appendChild(mp); body.appendChild(bookingHead);
     if (m.backup) {
       var bn = document.createElement('div');
