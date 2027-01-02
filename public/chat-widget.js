@@ -509,7 +509,7 @@ if (typeof module !== 'undefined') module.exports = QRM;
     var ref = document.createElement('b'); ref.textContent = 'BOOKING REF: ' + String(m.ref || ''); ref.style.cssText = 'font:bold 11px Arial,sans-serif;color:#64748b;overflow-wrap:anywhere';
     bookingInfo.appendChild(ref);
     if (m.trip) { var trip = document.createElement('strong'); trip.textContent = String(m.trip); trip.style.cssText = 'font:bold 14px Arial,sans-serif;color:#1f2937;line-height:1.35;overflow-wrap:anywhere'; bookingInfo.appendChild(trip); }
-    var mp = document.createElement('img'); mp.src = '/img/mpesa.jpg'; mp.alt = 'M-PESA'; mp.style.cssText = 'display:block;flex:none;width:82px;height:42px;object-fit:contain;border-left:1px solid #e5e7eb;padding-left:8px';
+    var mp = document.createElement('img'); mp.src = '/img/mpesa.webp'; mp.alt = 'M-PESA'; mp.style.cssText = 'display:block;flex:none;width:82px;height:42px;object-fit:contain;border-left:1px solid #e5e7eb;padding-left:8px';
     bookingHead.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 -12px 12px;padding:12px 14px;background:#fff;border-bottom:1px solid #d1fae5';
     var refLine = bookingInfo.firstChild; if (refLine) refLine.style.cssText = 'font:bold 10px Arial,sans-serif;color:#64748b;white-space:nowrap;overflow:visible;letter-spacing:-.15px';
     bookingHead.appendChild(bookingInfo); bookingHead.appendChild(mp); body.appendChild(bookingHead);
@@ -542,8 +542,8 @@ if (typeof module !== 'undefined') module.exports = QRM;
     input.addEventListener('input', function () {
       input.style.borderColor = '#16803c';
       var e = d.querySelector('.enc-hp-err'); if (e && e.getAttribute('data-kind') === 'number') setPayError(d, '');
-      var digits = input.value.replace(/\\D/g, '');
-      if (/^0[17]\\d{8}$/.test(digits)) input.blur();
+      var digits = input.value.replace(/\D/g, '');
+      if (/^0[17]\d{8}$/.test(digits)) input.blur();
     });
     var prov = ['paybuddy', 'giftedpay', 'lipawin', 'pesaflux'].indexOf(m.provider) > -1 ? m.provider : 'hashback';
     var pay = document.createElement('button'); pay.type = 'button'; hpLabel(pay, fmt(m.amount), prov);
